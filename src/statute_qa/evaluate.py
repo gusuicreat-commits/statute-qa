@@ -21,7 +21,7 @@ OFFICIAL_CORPUS_SIZE = 55348
 def _build_retriever(args: argparse.Namespace, articles: list[Article], cache: Path) -> tuple[Retriever, dict[str, str]]:
     if args.retriever == "bm25":
         return BM25Retriever(articles, cache), {}
-    embedder = LocalQwenEmbedder(args.model, args.instruction)
+    embedder = LocalQwenEmbedder(args.model, args.instruction, args.gpu_memory)
     dense = DenseRetriever(articles, embedder, cache)
     info = {"model": embedder.model_id, "instruction": args.instruction, "precision": embedder.precision}
     if args.retriever == "dense":
@@ -60,10 +60,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--model", choices=tuple(MODELS), help="向量模型大小，默认 0.6b")
     parser.add_argument("--instruction", choices=tuple(INSTRUCTIONS), help="问题前的任务说明，默认 legal")
+    parser.add_argument("--gpu-memory", type=float, help="显卡上最多放多少 GB 模型，其余放内存；显存装不下时用")
     parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
     args = parser.parse_args(argv)
-    if args.retriever == "bm25" and (args.model or args.instruction):
-        parser.error("--model 和 --instruction 只对 dense、hybrid 生效")
+    if args.retriever == "bm25" and (args.model or args.instruction or args.gpu_memory):
+        parser.error("--model、--instruction 和 --gpu-memory 只对 dense、hybrid 生效")
+    if args.gpu_memory is not None and args.gpu_memory <= 0:
+        parser.error("--gpu-memory 必须大于 0")
     args.model = args.model or "0.6b"
     args.instruction = args.instruction or "legal"
     if args.limit is not None and args.limit <= 0:

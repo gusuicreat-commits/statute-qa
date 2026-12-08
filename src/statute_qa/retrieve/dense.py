@@ -1,3 +1,4 @@
+import os
 import shutil
 from hashlib import sha256
 from pathlib import Path
@@ -35,7 +36,9 @@ INSTRUCTIONS = {
 
 
 class LocalQwenEmbedder:
-    def __init__(self, model: str = "0.6b", instruction: str = "legal") -> None:
+    def __init__(self, model: str = "0.6b", instruction: str = "legal", gpu_memory_gb: float | None = None) -> None:
+        # transformers 默认会从网上下载加速算子并执行；关掉，保证不同机器跑的是同一份代码。
+        os.environ.setdefault("USE_HUB_KERNELS", "NO")
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as error:
@@ -46,7 +49,9 @@ class LocalQwenEmbedder:
         self.model_id = f"{name}@{revision}"
         self.query_prompt = INSTRUCTIONS[instruction]
         # 不指定设备时由 sentence-transformers 自动选择（NVIDIA 显卡、Apple 芯片或 CPU）；精度按模型自带配置。
-        self.model = SentenceTransformer(name, revision=revision)
+        # 显存装不下整个模型时，限制显卡上放多少，其余层放在内存里，计算精度不变，只是慢一些。
+        kwargs = {} if gpu_memory_gb is None else {"device_map": "auto", "max_memory": {0: f"{gpu_memory_gb}GiB"}}
+        self.model = SentenceTransformer(name, revision=revision, model_kwargs=kwargs)
         self.precision = str(self.model.dtype).removeprefix("torch.")
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:

@@ -16,19 +16,19 @@ def test_evaluate(
     name: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, float | None]] = []
 
-    def fake(model: str, instruction: str) -> FakeEmbedder:
-        calls.append((model, instruction))
+    def fake(model: str, instruction: str, gpu_memory_gb: float | None) -> FakeEmbedder:
+        calls.append((model, instruction, gpu_memory_gb))
         return FakeEmbedder()
 
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", fake)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     evaluate.main(
-        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw), "--model", "4b"]
+        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw), "--model", "4b", "--gpu-memory", "5.5"]
     )
-    assert calls == [("4b", "legal")]
+    assert calls == [("4b", "legal", 5.5)]
     (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
     result = json.loads(path.read_text(encoding="utf-8"))
     assert result["config"] == {
