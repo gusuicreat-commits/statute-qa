@@ -63,6 +63,9 @@ def _save_vectors(path: Path, vectors: NDArray[np.float32]) -> None:
         staged.replace(path)
 
 
+CHUNK_SIZE = 2000
+
+
 class DenseRetriever:
     name = "dense"
 
@@ -72,12 +75,26 @@ class DenseRetriever:
         model_key = sha256(embedder.model_id.encode()).hexdigest()
         self.cache = Path(cache_dir) / f"dense-{model_key}"
         self.cache.mkdir(parents=True, exist_ok=True)
-        path = self.cache / f"documents-{corpus_hash(articles)}.npy"
+        digest = corpus_hash(articles)
+        path = self.cache / f"documents-{digest}.npy"
         if articles and not path.exists():
-            vectors = embedder.embed_documents([f"{a.name} {a.content}" for a in articles])
+            texts = [f"{a.name} {a.content}" for a in articles]
+            # 分块算、每块落盘：中途被打断时，重跑只补没算完的块。
+            parts = self.cache / f"documents-{digest}.parts"
+            parts.mkdir(exist_ok=True)
+            chunks = []
+            for start in range(0, len(texts), CHUNK_SIZE):
+                part = parts / f"{start:06d}.npy"
+                if not part.exists():
+                    _save_vectors(part, embedder.embed_documents(texts[start : start + CHUNK_SIZE]))
+                chunks.append(np.load(part, allow_pickle=False))
+            vectors = np.concatenate(chunks)
             if vectors.ndim != 2 or len(vectors) != len(articles):
                 raise ValueError("法条向量数与语料不一致")
             _save_vectors(path, vectors)
+            for part in parts.iterdir():
+                part.unlink()
+            parts.rmdir()
         if articles:
             self.documents: NDArray[np.float32] = np.load(path, mmap_mode="r", allow_pickle=False)
 

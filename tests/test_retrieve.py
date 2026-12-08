@@ -73,3 +73,25 @@ def test_query_cache_follows_prompt(articles: list[Article], tmp_path: Path) -> 
     changed = FakeEmbedder(query_prompt="新的提示词: ")
     DenseRetriever(articles, changed, tmp_path).search_batch(["押金"], k=1)
     assert changed.query_calls == [["押金"]]
+
+
+def test_document_vectors_resume_from_saved_chunks(
+    articles: list[Article], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from statute_qa.retrieve import dense
+
+    monkeypatch.setattr(dense, "CHUNK_SIZE", 2)
+
+    class Interrupted(FakeEmbedder):
+        def embed_documents(self, texts: list[str]):  # type: ignore[no-untyped-def]
+            if self.document_calls:
+                raise KeyboardInterrupt
+            return super().embed_documents(texts)
+
+    with pytest.raises(KeyboardInterrupt):
+        DenseRetriever(articles, Interrupted(), tmp_path)
+    resumed = FakeEmbedder()
+    retriever = DenseRetriever(articles, resumed, tmp_path)
+    assert [len(call) for call in resumed.document_calls] == [len(t) for t in [articles[2:4], articles[4:]] if t]
+    assert retriever.documents.shape[0] == len(articles)
+    assert not list(tmp_path.glob("dense-*/*.parts"))
