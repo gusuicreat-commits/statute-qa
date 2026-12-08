@@ -7,7 +7,7 @@ from statistics import fmean
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from .data import SPLIT_SEED, Article, Query, load_corpus, load_queries, load_splits
+from .data import SPLIT_SEED, Article, Query, corpus_hash, load_corpus, load_queries, load_splits
 from .metrics import mrr_at_k, recall_at_k
 from .retrieve.base import Hit, Retriever
 from .retrieve.bm25 import BM25Retriever
@@ -15,6 +15,7 @@ from .retrieve.dense import DenseRetriever, LocalQwenEmbedder
 from .retrieve.hybrid import HybridRetriever
 
 OFFICIAL_TEST_SIZE = 308
+OFFICIAL_CORPUS_SIZE = 55348
 
 
 def _build_retriever(name: str, articles: list[Article], cache: Path) -> tuple[Retriever, str | None]:
@@ -70,6 +71,8 @@ def main(argv: list[str] | None = None) -> None:
     if not queries:
         parser.error(f"{args.split} 集没有题目")
     articles = load_corpus(raw / "corpus.jsonl")
+    if len(articles) != OFFICIAL_CORPUS_SIZE:
+        raise SystemExit(f"法条库应为 {OFFICIAL_CORPUS_SIZE} 条，实际 {len(articles)} 条，数据可能不完整")
     known = {a.id for a in articles}
     missing = sorted({g for s in splits.values() for q in s for g in q.gold_ids} - known)
     if missing:
@@ -84,6 +87,8 @@ def main(argv: list[str] | None = None) -> None:
         "split": args.split,
         "num_queries": len(queries),
         "seed": SPLIT_SEED,
+        "corpus_size": len(articles),
+        "corpus_sha256": corpus_hash(articles),
     }
     result = {"config": config, "metrics": metrics, "elapsed_seconds": elapsed, "queries": records}
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")

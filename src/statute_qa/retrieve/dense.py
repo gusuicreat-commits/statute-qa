@@ -45,7 +45,9 @@ class LocalQwenEmbedder:
             batch_size=16,
             show_progress_bar=progress,
         )
-        return np.asarray(vectors, dtype=np.float32)
+        matrix = np.asarray(vectors, dtype=np.float32)
+        normalized: NDArray[np.float32] = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
+        return normalized
 
     def embed_documents(self, texts: list[str]) -> NDArray[np.float32]:
         return self._encode(texts, prompt="", progress=True)

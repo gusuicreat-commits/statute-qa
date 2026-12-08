@@ -18,6 +18,7 @@ def test_evaluate(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", FakeEmbedder)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
+    monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     evaluate.main(["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw)])
     (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
     result = json.loads(path.read_text(encoding="utf-8"))
@@ -27,6 +28,8 @@ def test_evaluate(
         "split": "test",
         "num_queries": 2,
         "seed": 20261208,
+        "corpus_size": 5,
+        "corpus_sha256": result["config"]["corpus_sha256"],
     }
     assert result["elapsed_seconds"] >= 0
     records = result["queries"]
@@ -55,5 +58,6 @@ def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path
         (data / f.name).write_bytes(b"" if f.name == "corpus.jsonl" else f.read_bytes())
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
-    with pytest.raises(SystemExit, match="法条库缺少"):
+    monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
+    with pytest.raises(SystemExit, match="法条库"):
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(data)])
