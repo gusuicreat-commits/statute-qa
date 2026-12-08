@@ -46,3 +46,14 @@ def test_evaluate_rejects_incomplete_test_split(raw: Path, tmp_path: Path, monke
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match="应为 308 题，实际 2 题"):
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw)])
+
+
+def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = tmp_path / "raw"
+    data.mkdir()
+    for f in raw.iterdir():
+        (data / f.name).write_bytes(b"" if f.name == "corpus.jsonl" else f.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
+    with pytest.raises(SystemExit, match="法条库缺少"):
+        evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(data)])

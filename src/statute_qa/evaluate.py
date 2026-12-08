@@ -70,6 +70,10 @@ def main(argv: list[str] | None = None) -> None:
     if not queries:
         parser.error(f"{args.split} 集没有题目")
     articles = load_corpus(raw / "corpus.jsonl")
+    known = {a.id for a in articles}
+    missing = sorted({g for s in splits.values() for q in s for g in q.gold_ids} - known)
+    if missing:
+        raise SystemExit(f"法条库缺少 {len(missing)} 条标准答案法条（例如 {missing[0]}），数据可能不完整")
     retriever, model = _build_retriever(args.retriever, articles, Path("data/cache"))
     rankings = retriever.search_batch([q.text for q in queries], k=50)
     metrics, records = _score(queries, rankings)

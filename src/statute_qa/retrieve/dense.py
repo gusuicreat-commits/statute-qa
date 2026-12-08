@@ -20,7 +20,9 @@ class Embedder(Protocol):
 
 
 class LocalQwenEmbedder:
-    model_id = "Qwen/Qwen3-Embedding-0.6B"
+    model_name = "Qwen/Qwen3-Embedding-0.6B"
+    revision = "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+    model_id = f"{model_name}@{revision}"
     query_prompt = "Instruct: 给定一个普通人的法律咨询问题，检索能回答该问题的法条\nQuery: "
 
     def __init__(self) -> None:
@@ -32,7 +34,7 @@ class LocalQwenEmbedder:
                 "本地向量检索需要 sentence-transformers 和 torch，请运行 uv sync --extra local"
             ) from error
         device = "mps" if torch.backends.mps.is_available() else None
-        self.model = SentenceTransformer(self.model_id, device=device)
+        self.model = SentenceTransformer(self.model_name, revision=self.revision, device=device)
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
         vectors = self.model.encode(
