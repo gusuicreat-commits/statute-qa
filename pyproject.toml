@@ -10,6 +10,9 @@ dependencies = [
   "numpy>=2",
 ]
 
+[project.optional-dependencies]
+local = ["sentence-transformers>=3.0", "torch>=2.4"]
+
 [dependency-groups]
 dev = ["mypy>=1.11", "pytest>=8", "ruff>=0.6"]
 
