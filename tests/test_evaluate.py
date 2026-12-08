@@ -1,0 +1,41 @@
+import json
+from pathlib import Path
+
+import pytest
+from fakes import FakeEmbedder
+
+from statute_qa import evaluate
+
+
+@pytest.mark.parametrize("name", ["dense", "hybrid"])
+def test_evaluate(
+    raw: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(evaluate, "LocalQwenEmbedder", FakeEmbedder)
+    evaluate.main(["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw)])
+    (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["config"] == {
+        "retriever": name,
+        "model": "test-embedder",
+        "split": "test",
+        "num_queries": 2,
+        "seed": 20261208,
+    }
+    assert result["elapsed_seconds"] >= 0
+    records = result["queries"]
+    assert [row["query_id"] for row in records] == [15, 22]
+    assert records[1]["question"] == "遗产归谁？\n谁来管理？"
+    assert records[1]["gold_ids"] == [24, 73]
+    for row in records:
+        assert len(row["hits"]) == 5
+        assert row["hits"][0]["article_id"] in row["gold_ids"]
+        assert isinstance(row["hits"][0]["score"], float)
+        assert row["recall@10"] == row["mrr@10"] == 1.0
+    assert result["metrics"] == {"recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0}
+    assert "题数=2 Recall@10=100.00% Recall@50=100.00% MRR@10=1.0000" in capsys.readouterr().out
