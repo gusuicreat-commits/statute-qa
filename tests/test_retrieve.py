@@ -62,3 +62,14 @@ def test_rrf_uses_ranks_and_depth() -> None:
     assert left.depths == right.depths == [50]
     assert [h.article_id for h in hits] == [30, 20, 10]
     assert [h.score for h in hits] == pytest.approx([1 / 62 + 1 / 61, 1 / 63 + 1 / 62, 1 / 61])
+
+
+def test_bm25_drops_zero_score_hits(articles: list[Article], tmp_path: Path) -> None:
+    assert BM25Retriever(articles, tmp_path).search_batch(["！！！"], k=5) == [[]]
+
+
+def test_query_cache_follows_prompt(articles: list[Article], tmp_path: Path) -> None:
+    DenseRetriever(articles, FakeEmbedder(), tmp_path).search_batch(["押金"], k=1)
+    changed = FakeEmbedder(query_prompt="新的提示词: ")
+    DenseRetriever(articles, changed, tmp_path).search_batch(["押金"], k=1)
+    assert changed.query_calls == [["押金"]]

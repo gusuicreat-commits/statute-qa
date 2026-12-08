@@ -14,6 +14,8 @@ from .retrieve.bm25 import BM25Retriever
 from .retrieve.dense import DenseRetriever, LocalQwenEmbedder
 from .retrieve.hybrid import HybridRetriever
 
+OFFICIAL_TEST_SIZE = 308
+
 
 def _build_retriever(name: str, articles: list[Article], cache: Path) -> tuple[Retriever, str | None]:
     if name == "bm25":
@@ -62,6 +64,8 @@ def main(argv: list[str] | None = None) -> None:
     start = perf_counter()
     raw = args.data_dir
     splits = load_splits(load_queries(raw / "queries.json"), raw / "stard_dev.query.txt", raw / "stard_qrels.dev.tsv")
+    if len(splits["test"]) != OFFICIAL_TEST_SIZE:
+        raise SystemExit(f"官方验证集应为 {OFFICIAL_TEST_SIZE} 题，实际 {len(splits['test'])} 题，数据可能不完整")
     queries = splits[args.split][: args.limit]
     if not queries:
         parser.error(f"{args.split} 集没有题目")

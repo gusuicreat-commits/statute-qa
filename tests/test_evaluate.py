@@ -17,6 +17,7 @@ def test_evaluate(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", FakeEmbedder)
+    monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     evaluate.main(["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw)])
     (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
     result = json.loads(path.read_text(encoding="utf-8"))
@@ -39,3 +40,9 @@ def test_evaluate(
         assert row["recall@10"] == row["mrr@10"] == 1.0
     assert result["metrics"] == {"recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0}
     assert "题数=2 Recall@10=100.00% Recall@50=100.00% MRR@10=1.0000" in capsys.readouterr().out
+
+
+def test_evaluate_rejects_incomplete_test_split(raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="应为 308 题，实际 2 题"):
+        evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw)])

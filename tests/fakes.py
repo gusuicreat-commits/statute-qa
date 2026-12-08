@@ -3,8 +3,9 @@ from numpy.typing import NDArray
 
 
 class FakeEmbedder:
-    def __init__(self, model_id: str = "test-embedder") -> None:
+    def __init__(self, model_id: str = "test-embedder", query_prompt: str = "Query: ") -> None:
         self.model_id = model_id
+        self.query_prompt = query_prompt
         self.document_calls: list[list[str]] = []
         self.query_calls: list[list[str]] = []
 

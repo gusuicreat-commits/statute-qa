@@ -51,6 +51,6 @@ class BM25Retriever:
             return [[] for _ in queries]
         rows, scores = self.index.retrieve([_tokens(q) for q in queries], k=count, show_progress=False)
         return [
-            [Hit(self.articles[i].id, float(score)) for i, score in zip(row, weights, strict=True)]
+            [Hit(self.articles[i].id, float(score)) for i, score in zip(row, weights, strict=True) if score > 0]
             for row, weights in zip(rows, scores, strict=True)
         ]

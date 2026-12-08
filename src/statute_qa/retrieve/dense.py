@@ -12,6 +12,7 @@ from .base import Hit
 
 class Embedder(Protocol):
     model_id: str
+    query_prompt: str
 
     def embed_documents(self, texts: list[str]) -> NDArray[np.float32]: ...
 
@@ -20,6 +21,7 @@ class Embedder(Protocol):
 
 class LocalQwenEmbedder:
     model_id = "Qwen/Qwen3-Embedding-0.6B"
+    query_prompt = "Instruct: 给定一个普通人的法律咨询问题，检索能回答该问题的法条\nQuery: "
 
     def __init__(self) -> None:
         try:
@@ -47,9 +49,7 @@ class LocalQwenEmbedder:
         return self._encode(texts, prompt="", progress=True)
 
     def embed_queries(self, texts: list[str]) -> NDArray[np.float32]:
-        return self._encode(
-            texts, prompt="Instruct: 给定一个普通人的法律咨询问题，检索能回答该问题的法条\nQuery: ", progress=False
-        )
+        return self._encode(texts, prompt=self.query_prompt, progress=False)
 
 
 def _save_vectors(path: Path, vectors: NDArray[np.float32]) -> None:
@@ -78,7 +78,8 @@ class DenseRetriever:
             self.documents: NDArray[np.float32] = np.load(path, mmap_mode="r", allow_pickle=False)
 
     def _query_vectors(self, queries: list[str]) -> NDArray[np.float32]:
-        paths = {q: self.cache / f"query-{sha256(q.encode()).hexdigest()}.npy" for q in queries}
+        prompt = self.embedder.query_prompt
+        paths = {q: self.cache / f"query-{sha256((prompt + q).encode()).hexdigest()}.npy" for q in queries}
         missing = [q for q, path in paths.items() if not path.exists()]
         if missing:
             vectors = self.embedder.embed_queries(missing)
