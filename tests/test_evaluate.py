@@ -55,9 +55,12 @@ def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path
     data = tmp_path / "raw"
     data.mkdir()
     for f in raw.iterdir():
-        (data / f.name).write_bytes(b"" if f.name == "corpus.jsonl" else f.read_bytes())
+        content = f.read_text(encoding="utf-8")
+        if f.name == "corpus.jsonl":
+            content = content.replace('{"id":24,', '{"id":999,', 1)
+        (data / f.name).write_text(content, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
-    with pytest.raises(SystemExit, match="法条库"):
+    with pytest.raises(SystemExit, match="缺少 1 条标准答案法条（例如 24）"):
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(data)])
