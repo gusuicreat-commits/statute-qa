@@ -16,7 +16,7 @@ uv run python -m statute_qa.evaluate --retriever dense --split tune
 uv run python -m statute_qa.evaluate --retriever hybrid --split tune
 ```
 
-三条命令分别使用 jieba 分词的 BM25、Qwen3-Embedding-0.6B 向量检索，以及合并两路前 50 名的 RRF。首次运行向量检索需要取得模型权重并编码全库法条。索引和向量保存在 `data/cache/`，后续运行可以复用。`--limit 5` 只取集合的前 5 道题，检索范围仍是整个语料库。
+三条命令分别使用 jieba 分词的 BM25、Qwen3-Embedding-0.6B 向量检索，以及合并两路前 50 名的 RRF。向量检索默认用 0.6B 模型和中文法律任务说明；`--model 4b` 换成 Qwen3-Embedding-4B，`--instruction generic|none` 换成通用英文说明或不加说明，`--fp16` 用半精度加载以节省显存。有 NVIDIA 显卡时自动使用。首次运行向量检索需要取得模型权重并编码全库法条。索引和向量保存在 `data/cache/`，后续运行可以复用。`--limit 5` 只取集合的前 5 道题，检索范围仍是整个语料库。
 
 调参使用 `tune`，它是从 1,235 道训练题中以种子 `20261208` 抽出的 200 题，按题号排序。参数确定后，把命令中的 `--split tune` 改成 `--split test`，即可在官方验证集的 308 题上做最终测试。用 `--split train` 可评测全部训练题。
 
@@ -38,6 +38,6 @@ uv run python -m statute_qa.evaluate --retriever hybrid --split tune
 
 - BM25 的 Recall@10 为 40.41%，与论文报告的 39.4% 接近。
 - 0.6B 向量检索的 Recall@10 高于上面两个公开数字。公开的 4B 结果（[seek-far/stard_lab](https://github.com/seek-far/stard_lab) 的一阶段检索，同一份 308 题）没有写明问题前加了什么任务说明，两者设置不完全相同，不能据此认为 0.6B 比 4B 强。
-- 任务说明对本项目的 0.6B 模型影响明显：在调参集 200 题上，用本项目的中文法律说明 Recall@10 为 63.88%，换成 Qwen 官方的通用英文说明 `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` 为 58.23%，不加说明为 56.90%。改 `LocalQwenEmbedder.query_prompt` 即可复现。
+- 任务说明对本项目的 0.6B 模型影响明显：在调参集 200 题上，用本项目的中文法律说明 Recall@10 为 63.88%，换成 Qwen 官方的通用英文说明 `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` 为 58.23%，不加说明为 56.90%。用 `--retriever dense --split tune --instruction legal|generic|none` 复现。
 - 等权 RRF 融合在这次测试中让 Recall@10 比单用向量检索下降 4.89 个百分点（40 题下降、20 题上升），原因留到阶段 2 逐题分析。
 - 在 Apple M4 上，首次运行（调参集 200 题，含编码全库 55,348 条法条并写入缓存）整次评测约 53 分钟；复用法条向量缓存后，测试集 308 题整次评测约 14 秒。以上都含数据读取、模型加载和计分。

@@ -20,13 +20,21 @@ class Embedder(Protocol):
     def embed_queries(self, texts: list[str]) -> NDArray[np.float32]: ...
 
 
-class LocalQwenEmbedder:
-    model_name = "Qwen/Qwen3-Embedding-0.6B"
-    revision = "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
-    model_id = f"{model_name}@{revision}"
-    query_prompt = "Instruct: 给定一个普通人的法律咨询问题，检索能回答该问题的法条\nQuery: "
+# 模型名和固定的版本号：版本写进缓存键和结果文件，换版本不会误用旧向量。
+MODELS = {
+    "0.6b": ("Qwen/Qwen3-Embedding-0.6B", "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"),
+    "4b": ("Qwen/Qwen3-Embedding-4B", "5cf2132abc99cad020ac570b19d031efec650f2b"),
+}
+# 问题前的任务说明。generic 是 Qwen 官方示例里的通用说明，用来和别人的结果对照。
+INSTRUCTIONS = {
+    "legal": "Instruct: 给定一个普通人的法律咨询问题，检索能回答该问题的法条\nQuery: ",
+    "generic": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
+    "none": "",
+}
 
-    def __init__(self) -> None:
+
+class LocalQwenEmbedder:
+    def __init__(self, model: str = "0.6b", instruction: str = "legal", fp16: bool = False) -> None:
         try:
             import torch
             from sentence_transformers import SentenceTransformer
@@ -34,8 +42,17 @@ class LocalQwenEmbedder:
             raise ImportError(
                 "本地向量检索需要 sentence-transformers 和 torch，请运行 uv sync --extra local"
             ) from error
-        device = "mps" if torch.backends.mps.is_available() else None
-        self.model = SentenceTransformer(self.model_name, revision=self.revision, device=device)
+        name, revision = MODELS[model]
+        self.model_id = f"{name}@{revision}" + ("+fp16" if fp16 else "")
+        self.query_prompt = INSTRUCTIONS[instruction]
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+        kwargs = {"torch_dtype": torch.float16} if fp16 else {}
+        self.model = SentenceTransformer(name, revision=revision, device=device, model_kwargs=kwargs)
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
         vectors = self.model.encode(
