@@ -1,3 +1,4 @@
+import shutil
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -80,7 +81,7 @@ class DenseRetriever:
         if articles and not path.exists():
             texts = [f"{a.name} {a.content}" for a in articles]
             # 分块算、每块落盘：中途被打断时，重跑只补没算完的块。
-            parts = self.cache / f"documents-{digest}.parts"
+            parts = self.cache / f"documents-{digest}-chunk{CHUNK_SIZE}.parts"
             parts.mkdir(exist_ok=True)
             chunks = []
             for start in range(0, len(texts), CHUNK_SIZE):
@@ -92,9 +93,7 @@ class DenseRetriever:
             if vectors.ndim != 2 or len(vectors) != len(articles):
                 raise ValueError("法条向量数与语料不一致")
             _save_vectors(path, vectors)
-            for part in parts.iterdir():
-                part.unlink()
-            parts.rmdir()
+            shutil.rmtree(parts, ignore_errors=True)
         if articles:
             self.documents: NDArray[np.float32] = np.load(path, mmap_mode="r", allow_pickle=False)
 
