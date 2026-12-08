@@ -18,15 +18,15 @@ OFFICIAL_TEST_SIZE = 308
 OFFICIAL_CORPUS_SIZE = 55348
 
 
-def _build_retriever(args: argparse.Namespace, articles: list[Article], cache: Path) -> tuple[Retriever, str | None]:
-    name = args.retriever
-    if name == "bm25":
-        return BM25Retriever(articles, cache), None
-    embedder = LocalQwenEmbedder(args.model, args.instruction, args.fp16)
+def _build_retriever(args: argparse.Namespace, articles: list[Article], cache: Path) -> tuple[Retriever, dict[str, str]]:
+    if args.retriever == "bm25":
+        return BM25Retriever(articles, cache), {}
+    embedder = LocalQwenEmbedder(args.model, args.instruction)
     dense = DenseRetriever(articles, embedder, cache)
-    if name == "dense":
-        return dense, embedder.model_id
-    return HybridRetriever([BM25Retriever(articles, cache), dense]), embedder.model_id
+    info = {"model": embedder.model_id, "instruction": args.instruction, "precision": embedder.precision}
+    if args.retriever == "dense":
+        return dense, info
+    return HybridRetriever([BM25Retriever(articles, cache), dense]), info
 
 
 def _score(queries: list[Query], rankings: list[list[Hit]]) -> tuple[dict[str, float], list[dict[str, object]]]:
@@ -58,11 +58,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--retriever", required=True, choices=("bm25", "dense", "hybrid"))
     parser.add_argument("--split", required=True, choices=("tune", "test", "train"))
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--model", choices=tuple(MODELS), default="0.6b", help="向量模型大小")
-    parser.add_argument("--instruction", choices=tuple(INSTRUCTIONS), default="legal", help="问题前的任务说明")
-    parser.add_argument("--fp16", action="store_true", help="用半精度加载向量模型，显存不够时用")
+    parser.add_argument("--model", choices=tuple(MODELS), help="向量模型大小，默认 0.6b")
+    parser.add_argument("--instruction", choices=tuple(INSTRUCTIONS), help="问题前的任务说明，默认 legal")
     parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
     args = parser.parse_args(argv)
+    if args.retriever == "bm25" and (args.model or args.instruction):
+        parser.error("--model 和 --instruction 只对 dense、hybrid 生效")
+    args.model = args.model or "0.6b"
+    args.instruction = args.instruction or "legal"
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit 必须大于 0")
 
@@ -81,14 +84,15 @@ def main(argv: list[str] | None = None) -> None:
     missing = sorted({g for s in splits.values() for q in s for g in q.gold_ids} - known)
     if missing:
         raise SystemExit(f"法条库缺少 {len(missing)} 条标准答案法条（例如 {missing[0]}），数据可能不完整")
-    retriever, model = _build_retriever(args, articles, Path("data/cache"))
+    retriever, vector_info = _build_retriever(args, articles, Path("data/cache"))
     rankings = retriever.search_batch([q.text for q in queries], k=50)
     metrics, records = _score(queries, rankings)
     elapsed = perf_counter() - start
     config = {
         "retriever": retriever.name,
-        "model": model,
-        "instruction": args.instruction if model else None,
+        "model": vector_info.get("model"),
+        "instruction": vector_info.get("instruction"),
+        "precision": vector_info.get("precision"),
         "split": args.split,
         "num_queries": len(queries),
         "seed": SPLIT_SEED,

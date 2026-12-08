@@ -14,6 +14,7 @@ from .base import Hit
 class Embedder(Protocol):
     model_id: str
     query_prompt: str
+    precision: str
 
     def embed_documents(self, texts: list[str]) -> NDArray[np.float32]: ...
 
@@ -34,25 +35,19 @@ INSTRUCTIONS = {
 
 
 class LocalQwenEmbedder:
-    def __init__(self, model: str = "0.6b", instruction: str = "legal", fp16: bool = False) -> None:
+    def __init__(self, model: str = "0.6b", instruction: str = "legal") -> None:
         try:
-            import torch
             from sentence_transformers import SentenceTransformer
         except ImportError as error:
             raise ImportError(
                 "本地向量检索需要 sentence-transformers 和 torch，请运行 uv sync --extra local"
             ) from error
         name, revision = MODELS[model]
-        self.model_id = f"{name}@{revision}" + ("+fp16" if fp16 else "")
+        self.model_id = f"{name}@{revision}"
         self.query_prompt = INSTRUCTIONS[instruction]
-        if torch.cuda.is_available():
-            device = "cuda"
-        elif torch.backends.mps.is_available():
-            device = "mps"
-        else:
-            device = "cpu"
-        kwargs = {"torch_dtype": torch.float16} if fp16 else {}
-        self.model = SentenceTransformer(name, revision=revision, device=device, model_kwargs=kwargs)
+        # 不指定设备时由 sentence-transformers 自动选择（NVIDIA 显卡、Apple 芯片或 CPU）；精度按模型自带配置。
+        self.model = SentenceTransformer(name, revision=revision)
+        self.precision = str(self.model.dtype).removeprefix("torch.")
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
         vectors = self.model.encode(

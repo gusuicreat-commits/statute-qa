@@ -16,25 +16,26 @@ def test_evaluate(
     name: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    calls: list[tuple[str, str, bool]] = []
+    calls: list[tuple[str, str]] = []
 
-    def fake(model: str, instruction: str, fp16: bool) -> FakeEmbedder:
-        calls.append((model, instruction, fp16))
+    def fake(model: str, instruction: str) -> FakeEmbedder:
+        calls.append((model, instruction))
         return FakeEmbedder()
 
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", fake)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     evaluate.main(
-        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw), "--model", "4b", "--fp16"]
+        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw), "--model", "4b"]
     )
-    assert calls == [("4b", "legal", True)]
+    assert calls == [("4b", "legal")]
     (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
     result = json.loads(path.read_text(encoding="utf-8"))
     assert result["config"] == {
         "retriever": name,
         "model": "test-embedder",
         "instruction": "legal",
+        "precision": "float32",
         "split": "test",
         "num_queries": 2,
         "seed": 20261208,
@@ -74,3 +75,9 @@ def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     with pytest.raises(SystemExit, match="缺少 1 条标准答案法条（例如 24）"):
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(data)])
+
+
+def test_bm25_rejects_vector_options(raw: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw), "--model", "4b"])
+    assert "只对 dense、hybrid 生效" in capsys.readouterr().err
