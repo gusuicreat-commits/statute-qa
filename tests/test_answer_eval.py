@@ -8,6 +8,7 @@ from fakes import FakeChatClient
 from statute_qa import answer_eval
 from statute_qa.data import Article, corpus_hash, load_queries
 from statute_qa.llm import Completion
+from statute_qa.repealed import REPEALED_DOCUMENTS, law_name
 
 
 @pytest.fixture
@@ -221,9 +222,18 @@ def test_unrelated_stops_when_every_other_question_shares_a_law(articles: list[A
         answer_eval._candidates([_q(17, 24), _q(24, 17)], "unrelated", 1, corpus)
 
 
+def test_repealed_interpretations_never_reach_the_model(articles: list[Article]) -> None:
+    old = Article(90, "最高人民法院关于适用《担保法》若干问题的解释第三十九条", "旧规定")
+    new = Article(91, "最高人民法院关于适用《民法典》有关担保制度的解释第十六条", "新规定")
+    corpus = {a.id: a for a in [*articles, old, new]}
+    query = {"query_id": 1, "gold_ids": [17], "hits": [{"article_id": i, "score": 1.0} for i in (90, 17, 91, 24)]}
+    for mode, expected in [("normal", [17, 91]), ("no-gold", [91, 24])]:
+        assert [h["article_id"] for h in answer_eval._candidates([query], mode, 2, corpus)[0]] == expected
+
+
 def test_law_name_drops_article_number() -> None:
-    assert answer_eval._law(Article(1, "中华人民共和国刑法第二百九十三条之一", "")) == "中华人民共和国刑法"
-    assert answer_eval._law(Article(2, "最高人民法院关于审理劳动争议案件适用法律问题的解释（一）第四十五条", "")) == (
+    assert law_name(Article(1, "中华人民共和国刑法第二百九十三条之一", "")) == "中华人民共和国刑法"
+    assert law_name(Article(2, "最高人民法院关于审理劳动争议案件适用法律问题的解释（一）第四十五条", "")) == (
         "最高人民法院关于审理劳动争议案件适用法律问题的解释（一）"
     )
 
@@ -231,3 +241,14 @@ def test_law_name_drops_article_number() -> None:
 def test_unrelated_rejects_min_score(run_file: Path, raw: Path) -> None:
     with pytest.raises(SystemExit):
         answer_eval.main(["--run", str(run_file), "--mode", "unrelated", "--min-score", "0.1", "--data-dir", str(raw)])
+
+
+def test_repealed_list_matches_corpus_names() -> None:
+    # 名称须与库里写法逐字一致，否则过滤悄悄失效；用真实法条库时检查每一项都能找到。
+    corpus = Path("data/raw/corpus.jsonl")
+    if not corpus.exists():
+        pytest.skip("没有完整法条库")
+    from statute_qa.data import load_corpus
+
+    present = {law_name(a) for a in load_corpus(corpus)}
+    assert REPEALED_DOCUMENTS - present == set()

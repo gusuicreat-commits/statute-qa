@@ -17,6 +17,7 @@ import httpx
 from .answer import Checked, answer_question
 from .data import Article, corpus_hash, load_corpus
 from .llm import ChatClient, client_from_env, load_env
+from .repealed import is_repealed, law_name
 
 
 @dataclass
@@ -40,15 +41,11 @@ class _Record:
     cached: bool
 
 
-def _law(article: Article) -> str:
-    return article.name.rsplit("第", 1)[0]
-
-
 def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, Article]) -> list[list[dict[str, Any]]]:
     """每题换成另一道题的前 top 条，且两边涉及的法律（标准答案和各自候选）互不相同。"""
-    tops = [q["hits"][:top] for q in queries]
+    tops = [_current(q["hits"], corpus)[:top] for q in queries]
     laws = [
-        {_law(corpus[i]) for i in q["gold_ids"]} | {_law(corpus[h["article_id"]]) for h in t}
+        {law_name(corpus[i]) for i in q["gold_ids"]} | {law_name(corpus[h["article_id"]]) for h in t}
         for q, t in zip(queries, tops, strict=True)
     ]
     picked = []
@@ -61,14 +58,19 @@ def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, A
     return picked
 
 
+def _current(hits: list[dict[str, Any]], corpus: dict[int, Article]) -> list[dict[str, Any]]:
+    # 已废止的司法解释不交给模型，避免回答引用失效条文；检索评测不受影响。
+    return [h for h in hits if not is_repealed(corpus[h["article_id"]])]
+
+
 def _candidates(
     queries: list[dict[str, Any]], mode: str, top: int, corpus: dict[int, Article]
 ) -> list[list[dict[str, Any]]]:
     if mode == "unrelated":
         return _unrelated_hits(queries, top, corpus)
     if mode == "no-gold":
-        return [[h for h in q["hits"] if h["article_id"] not in set(q["gold_ids"])][:top] for q in queries]
-    return [q["hits"][:top] for q in queries]
+        return [[h for h in _current(q["hits"], corpus) if h["article_id"] not in q["gold_ids"]][:top] for q in queries]
+    return [_current(q["hits"], corpus)[:top] for q in queries]
 
 
 def _evaluate_query(
