@@ -106,6 +106,7 @@ def test_answer_eval(
         "reason": None,
         "answer": "见[1]。",
         "valid_article_ids": [17],
+        "answer_article_ids": [17],
         "invalid_citations": 0,
         "bad_refs": [],
         "missing": [],

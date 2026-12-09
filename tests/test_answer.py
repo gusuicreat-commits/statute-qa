@@ -56,7 +56,9 @@ def test_parse_rejects_wrong_field_types(key: str, value: object) -> None:
 
 def test_valid_quote_across_whitespace(articles: list[Article]) -> None:
     reply = REPLY | {"citations": [{"ref": 1, "quote": "按月\t支付。 不得拖欠\n工资。"}]}
-    expected = Checked(True, None, str(REPLY["answer"]), (1,), 0, (), (), ((1, "按月\t支付。 不得拖欠\n工资。", True),))
+    expected = Checked(
+        True, None, str(REPLY["answer"]), (1,), 0, (), (), ((1, "按月\t支付。 不得拖欠\n工资。", True),), (1,)
+    )
     assert check(reply, articles) == expected
 
 
@@ -97,3 +99,14 @@ def test_every_marked_ref_needs_a_verified_quote(articles: list[Article], answer
     reply = REPLY | {"answer": answer, "citations": [{"ref": 1, "quote": "工资应当按月支付。"}]}
     checked = check(reply, articles)
     assert not checked.answered and checked.reason == "unsupported_ref" and checked.valid_refs == (1,)
+
+
+def test_quote_not_used_in_answer_is_not_an_answer_ref(articles: list[Article]) -> None:
+    reply = {
+        "can_answer": True,
+        "answer": "按月支付[1]。",
+        "citations": [{"ref": 1, "quote": "工资应当按月支付"}, {"ref": 2, "quote": "遗产由继承人继承"}],
+        "missing": [],
+    }
+    checked = check(reply, [articles[0], articles[1]])
+    assert checked.answered and checked.valid_refs == (1, 2) and checked.answer_refs == (1,)

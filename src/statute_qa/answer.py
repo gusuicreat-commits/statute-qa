@@ -56,6 +56,8 @@ class Checked:
     missing: tuple[str, ...]
     # 每条摘录：(编号, 模型摘的原文, 是否核对通过)，留给人工复核。
     citations: tuple[tuple[int, str, bool], ...] = ()
+    # 回答正文里实际标出的编号（去重、升序）；只在列表里摘了却没在正文用到的不算。
+    answer_refs: tuple[int, ...] = ()
 
 
 def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
@@ -94,6 +96,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
         bad,
         tuple(reply["missing"]),
         tuple(verdicts),
+        tuple(sorted(marked)),
     )
 
 
