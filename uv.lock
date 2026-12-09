@@ -1562,7 +1562,7 @@ requires-dist = [
     { name = "jieba", specifier = ">=0.42" },
     { name = "numpy", specifier = ">=2" },
     { name = "psutil", marker = "extra == 'local'", specifier = ">=5" },
-    { name = "sentence-transformers", marker = "extra == 'local'", specifier = ">=3.0" },
+    { name = "sentence-transformers", marker = "extra == 'local'", specifier = ">=6.0" },
     { name = "torch", marker = "extra == 'local'", specifier = ">=2.4" },
 ]
 provides-extras = ["local"]

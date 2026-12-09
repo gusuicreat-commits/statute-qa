@@ -21,16 +21,27 @@ def test_evaluate(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     calls: list[tuple[str, str, float | None]] = []
+    events: list[tuple[str, list[str]]] = []
+
+    class RecordingEmbedder(FakeEmbedder):
+        def release(self) -> None:
+            (encoded_queries,) = self.query_calls
+            events.append(("release", encoded_queries))
+
+    class RecordingScorer(FakeScorer):
+        def score(self, query: str, documents: list[str]) -> list[float]:
+            events.append(("score", [query]))
+            return super().score(query, documents)
 
     def fake(model: str, instruction: str, gpu_memory_gb: float | None) -> FakeEmbedder:
         calls.append((model, instruction, gpu_memory_gb))
-        return FakeEmbedder()
+        return RecordingEmbedder()
 
     scorer_calls: list[tuple[str, str, float | None]] = []
 
     def fake_scorer(model: str, instruction: str, gpu_memory_gb: float | None) -> FakeScorer:
         scorer_calls.append((model, instruction, gpu_memory_gb))
-        return FakeScorer()
+        return RecordingScorer()
 
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", fake)
     monkeypatch.setattr(evaluate, "LocalQwenReranker", fake_scorer)
@@ -67,6 +78,9 @@ def test_evaluate(
     }
     assert result["elapsed_seconds"] >= 0
     records = result["queries"]
+    questions = [row["question"] for row in records]
+    expected_events = [("release", questions)] + [("score", [q]) for q in questions]
+    assert events == (expected_events if rerank else [])
     assert [row["query_id"] for row in records] == [15, 22]
     assert records[1]["question"] == "遗产归谁？\n谁来管理？"
     assert records[1]["gold_ids"] == [24, 73]

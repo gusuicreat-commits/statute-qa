@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import shutil
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..data import Article, corpus_hash
-from ._qwen import LOCAL_IMPORT_ERROR, check_device_map, model_kwargs
+from ._qwen import LOCAL_IMPORT_ERROR, check_device_map, check_precision, config_precision, model_kwargs
 from .base import Hit
 
 if TYPE_CHECKING:
@@ -42,20 +43,12 @@ INSTRUCTIONS = {
 
 class LocalQwenEmbedder:
     def __init__(self, model: str = "0.6b", instruction: str = "legal", gpu_memory_gb: float | None = None) -> None:
-        try:
-            from transformers import AutoConfig
-        except ImportError as error:
-            raise ImportError(LOCAL_IMPORT_ERROR) from error
         self.name, self.revision = MODELS[model]
         self.model_id = f"{self.name}@{self.revision}"
         self.query_prompt = INSTRUCTIONS[instruction]
         self.gpu_memory_gb = gpu_memory_gb
         self.model: SentenceTransformer | None = None
-        config = AutoConfig.from_pretrained(self.name, revision=self.revision)
-        dtype = getattr(config, "dtype", None) or getattr(config, "torch_dtype", None)
-        if dtype is None:
-            raise ValueError(f"{self.model_id} 的配置缺少模型精度")
-        self.precision = str(dtype).removeprefix("torch.")
+        self.precision = config_precision(self.name, self.revision)
 
     def _load_model(self) -> SentenceTransformer:
         if self.model is None:
@@ -67,11 +60,23 @@ class LocalQwenEmbedder:
             model = SentenceTransformer(self.name, revision=self.revision, model_kwargs=kwargs)
             if self.gpu_memory_gb is not None:
                 check_device_map(model[0].auto_model)
-            actual = str(model.dtype).removeprefix("torch.")
-            if actual != self.precision:
-                raise RuntimeError(f"向量模型加载精度 {actual} 与配置精度 {self.precision} 不一致")
+            check_precision(model.dtype, self.precision)
             self.model = model
         return self.model
+
+    def release(self) -> None:
+        if self.model is None:
+            return
+        self.model = None
+        gc.collect()
+        try:
+            import torch
+        except ImportError:
+            return
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
         vectors = self._load_model().encode(

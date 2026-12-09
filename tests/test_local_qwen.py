@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,14 @@ from statute_qa.retrieve import dense, rerank
 
 
 @pytest.fixture
+def auto_config(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    config = Mock()
+    config.from_pretrained.return_value = SimpleNamespace(dtype="torch.bfloat16")
+    monkeypatch.setitem(sys.modules, "transformers", Mock(AutoConfig=config))
+    return config
+
+
+@pytest.fixture
 def sentence_transformer(monkeypatch: pytest.MonkeyPatch) -> Mock:
     factory = Mock()
     factory.return_value.dtype = "torch.bfloat16"
@@ -23,14 +32,12 @@ def sentence_transformer(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 @pytest.mark.parametrize("field", ["dtype", "torch_dtype"])
 def test_lazy_embedding_and_warm_cache(
-    field: str, sentence_transformer: Mock, articles: list[Article], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    field: str, sentence_transformer: Mock, articles: list[Article], tmp_path: Path, auto_config: Mock
 ) -> None:
-    config = Mock()
-    config.from_pretrained.return_value = SimpleNamespace(**{field: "torch.bfloat16"})
-    monkeypatch.setitem(sys.modules, "transformers", Mock(AutoConfig=config))
+    auto_config.from_pretrained.return_value = SimpleNamespace(**{field: "torch.bfloat16"})
     embedder = dense.LocalQwenEmbedder()
     name, revision = dense.MODELS["0.6b"]
-    config.from_pretrained.assert_called_once_with(name, revision=revision)
+    auto_config.from_pretrained.assert_called_once_with(name, revision=revision)
     assert embedder.precision == "bfloat16"
     sentence_transformer.assert_not_called()
 
@@ -44,10 +51,8 @@ def test_lazy_embedding_and_warm_cache(
     sentence_transformer.assert_not_called()
 
 
-def test_first_query_rejects_wrong_precision(sentence_transformer: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = Mock()
-    config.from_pretrained.return_value = SimpleNamespace(dtype="bfloat16")
-    monkeypatch.setitem(sys.modules, "transformers", Mock(AutoConfig=config))
+@pytest.mark.usefixtures("auto_config")
+def test_first_query_rejects_wrong_precision(sentence_transformer: Mock) -> None:
     sentence_transformer.return_value.dtype = "torch.float32"
     embedder = dense.LocalQwenEmbedder()
     with pytest.raises(RuntimeError, match="float32.*bfloat16"):
@@ -55,8 +60,30 @@ def test_first_query_rejects_wrong_precision(sentence_transformer: Mock, monkeyp
     sentence_transformer.return_value.encode.assert_not_called()
 
 
+@pytest.mark.parametrize("device", ["cuda", "mps", "cpu"])
+@pytest.mark.usefixtures("auto_config")
+def test_embedder_release_and_reload(device: str, sentence_transformer: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = Mock()
+    torch.cuda.is_available.return_value = device == "cuda"
+    torch.backends.mps.is_available.return_value = device == "mps"
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    collect = Mock()
+    monkeypatch.setattr(gc, "collect", collect)
+
+    embedder = dense.LocalQwenEmbedder()
+    embedder.embed_documents(["工资条款"])
+    sentence_transformer.assert_called_once()
+    embedder.release()
+    assert embedder.model is None
+    collect.assert_called_once_with()
+    assert torch.cuda.empty_cache.call_count == int(device == "cuda")
+    assert torch.mps.empty_cache.call_count == int(device == "mps")
+    embedder.embed_queries(["工资"])
+    assert sentence_transformer.call_count == 2
+
+
 @pytest.mark.parametrize(("size", "instruction"), [("0.6b", "legal"), ("4b", "generic")])
-def test_local_reranker(size: str, instruction: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_local_reranker(size: str, instruction: str, auto_config: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
     encoder = Mock()
     encoder.return_value.dtype = "torch.bfloat16"
     encoder.return_value.transformers_model = SimpleNamespace(hf_device_map={"layer": "cpu"})
@@ -68,17 +95,35 @@ def test_local_reranker(size: str, instruction: str, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("USE_HUB_KERNELS", "YES")
     name, revision = rerank.MODELS[size]
     scorer = rerank.LocalQwenReranker(size, instruction, 5.5)
+    auto_config.from_pretrained.assert_called_once_with(name, revision=revision)
+    assert (scorer.model_id, scorer.precision) == (f"{name}@{revision}", "bfloat16")
+    assert scorer.score("工资", []) == []
+    encoder.assert_not_called()
+    scores = scorer.score("工资", ["工资条款", "遗产条款"])
     encoder.assert_called_once_with(
         name, revision=revision, model_kwargs={"device_map": "auto", "max_memory": {0: "5.5GiB", "cpu": "16GiB"}}
     )
     assert os.environ["USE_HUB_KERNELS"] == "NO"
-    assert (scorer.model_id, scorer.precision) == (f"{name}@{revision}", "bfloat16")
-    scores = scorer.score("工资", ["工资条款", "遗产条款"])
     encoder.return_value.predict.assert_called_once_with(
         [("工资", "工资条款"), ("工资", "遗产条款")],
         prompt=rerank.INSTRUCTIONS[instruction], batch_size=16, show_progress_bar=False,
     )
     assert scores == [3.0, -2.0] and all(isinstance(s, float) for s in scores)
-    encoder.return_value.transformers_model.hf_device_map = {"layer": "disk"}
-    with pytest.raises(RuntimeError, match="落到了磁盘"):
-        rerank.LocalQwenReranker(size, instruction, 5.5)
+    scorer.score("借款", ["借款条款", "遗产条款"])
+    encoder.assert_called_once()
+
+
+@pytest.mark.parametrize(("dtype", "device", "error"), [
+    ("torch.float32", "cpu", "float32.*bfloat16"), ("torch.bfloat16", "disk", "落到了磁盘"),
+])
+@pytest.mark.usefixtures("auto_config")
+def test_first_score_checks_model(dtype: str, device: str, error: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    encoder = Mock()
+    encoder.return_value.dtype = dtype
+    encoder.return_value.transformers_model = SimpleNamespace(hf_device_map={"layer": device})
+    monkeypatch.setitem(sys.modules, "sentence_transformers", Mock(CrossEncoder=encoder))
+    scorer = rerank.LocalQwenReranker()
+    with pytest.raises(RuntimeError, match=error):
+        scorer.score("工资", ["工资条款"])
+    assert scorer.model is None
+    encoder.return_value.predict.assert_not_called()

@@ -1,15 +1,20 @@
+from __future__ import annotations
+
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from ..data import Article, corpus_hash
-from ._qwen import LOCAL_IMPORT_ERROR, check_device_map, model_kwargs
+from ._qwen import LOCAL_IMPORT_ERROR, check_device_map, check_precision, config_precision, model_kwargs
 from .base import Hit, Retriever
+
+if TYPE_CHECKING:
+    from sentence_transformers import CrossEncoder
 
 MODELS = {
     "0.6b": ("Qwen/Qwen3-Reranker-0.6B", "e61197ed45024b0ed8a2d74b80b4d909f1255473"),
@@ -31,25 +36,32 @@ class Scorer(Protocol):
 
 class LocalQwenReranker:
     def __init__(self, model: str = "0.6b", instruction: str = "legal", gpu_memory_gb: float | None = None) -> None:
-        try:
-            kwargs = model_kwargs(gpu_memory_gb)
-            from sentence_transformers import CrossEncoder
-        except ImportError as error:
-            raise ImportError(LOCAL_IMPORT_ERROR) from error
-        name, revision = MODELS[model]
-        self.model_id = f"{name}@{revision}"
+        self.name, self.revision = MODELS[model]
+        self.model_id = f"{self.name}@{self.revision}"
         self.instruction = INSTRUCTIONS[instruction]
-        self.model = CrossEncoder(name, revision=revision, model_kwargs=kwargs)
-        if gpu_memory_gb is not None:
-            check_device_map(self.model.transformers_model)
-        self.precision = str(self.model.dtype).removeprefix("torch.")
+        self.gpu_memory_gb = gpu_memory_gb
+        self.precision = config_precision(self.name, self.revision)
+        self.model: CrossEncoder | None = None
+
+    def _load_model(self) -> CrossEncoder:
+        if self.model is None:
+            try:
+                kwargs = model_kwargs(self.gpu_memory_gb)
+                from sentence_transformers import CrossEncoder
+            except ImportError as error:
+                raise ImportError(LOCAL_IMPORT_ERROR) from error
+            model = CrossEncoder(self.name, revision=self.revision, model_kwargs=kwargs)
+            check_device_map(model.transformers_model)
+            check_precision(model.dtype, self.precision)
+            self.model = model
+        return self.model
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
         pairs = [(query, doc) for doc in documents]
         # 模型的聊天模板把 prompt（system 消息）放入 <Instruct>，LogitScore 返回 yes/no 的 logit 差。
-        scores = self.model.predict(pairs, prompt=self.instruction, batch_size=16, show_progress_bar=False)
+        scores = self._load_model().predict(pairs, prompt=self.instruction, batch_size=16, show_progress_bar=False)
         return [float(score) for score in scores]
 
 
@@ -84,10 +96,12 @@ class RerankRetriever:
         articles: list[Article],
         cache_dir: str | Path,
         depth: int = 50,
+        after_first_stage: Callable[[], None] | None = None,
     ) -> None:
         self.first_stage = first_stage
         self.scorer = scorer
         self.depth = depth
+        self.after_first_stage = after_first_stage
         self.texts = {a.id: f"{a.name} {a.content}" for a in articles}
         model_key = sha256(scorer.model_id.encode()).hexdigest()
         self.cache = Path(cache_dir) / f"rerank-{model_key}" / corpus_hash(articles)
@@ -118,4 +132,6 @@ class RerankRetriever:
                 for hit in hits:
                     ids[hit.article_id] = None
         self.candidate_counts = [len(ids) for ids in candidates]
+        if self.after_first_stage is not None:
+            self.after_first_stage()
         return [self._rank(q, list(ids), k) for q, ids in zip(queries, candidates, strict=True)]

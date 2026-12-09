@@ -35,7 +35,7 @@ def _build_retriever(args: argparse.Namespace, articles: list[Article], cache: P
         return HybridRetriever(first_stage, weights=[args.bm25_weight, 1.0]), info
     scorer = LocalQwenReranker(args.reranker, args.rerank_instruction, args.gpu_memory)
     info.update(reranker=scorer.model_id, rerank_instruction=args.rerank_instruction, rerank_precision=scorer.precision)
-    return RerankRetriever(first_stage, scorer, articles, cache), info
+    return RerankRetriever(first_stage, scorer, articles, cache, after_first_stage=embedder.release), info
 
 
 def _score(queries: list[Query], rankings: list[list[Hit]]) -> tuple[dict[str, float], list[dict[str, object]]]:
