@@ -106,16 +106,22 @@ def test_local_reranker(size: str, instruction: str, auto_config: Mock, monkeypa
     assert os.environ["USE_HUB_KERNELS"] == "NO"
     encoder.return_value.predict.assert_called_once_with(
         [("工资", "工资条款"), ("工资", "遗产条款")],
-        prompt=rerank.INSTRUCTIONS[instruction], batch_size=16, show_progress_bar=False,
+        prompt=rerank.INSTRUCTIONS[instruction],
+        batch_size=16,
+        show_progress_bar=False,
     )
     assert scores == [3.0, -2.0] and all(isinstance(s, float) for s in scores)
     scorer.score("借款", ["借款条款", "遗产条款"])
     encoder.assert_called_once()
 
 
-@pytest.mark.parametrize(("dtype", "device", "error"), [
-    ("torch.float32", "cpu", "float32.*bfloat16"), ("torch.bfloat16", "disk", "落到了磁盘"),
-])
+@pytest.mark.parametrize(
+    ("dtype", "device", "error"),
+    [
+        ("torch.float32", "cpu", "float32.*bfloat16"),
+        ("torch.bfloat16", "disk", "落到了磁盘"),
+    ],
+)
 @pytest.mark.usefixtures("auto_config")
 def test_first_score_checks_model(dtype: str, device: str, error: str, monkeypatch: pytest.MonkeyPatch) -> None:
     encoder = Mock()

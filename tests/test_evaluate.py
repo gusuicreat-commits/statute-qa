@@ -7,10 +7,16 @@ from fakes import FakeEmbedder, FakeScorer
 from statute_qa import evaluate
 
 
-@pytest.mark.parametrize(("name", "extra"), [
-    ("dense", []), ("hybrid", []), ("hybrid", ["--bm25-weight", "0.3"]),
-    ("rerank", []), ("rerank", ["--reranker", "4b", "--rerank-instruction", "generic"]),
-])
+@pytest.mark.parametrize(
+    ("name", "extra"),
+    [
+        ("dense", []),
+        ("hybrid", []),
+        ("hybrid", ["--bm25-weight", "0.3"]),
+        ("rerank", []),
+        ("rerank", ["--reranker", "4b", "--rerank-instruction", "generic"]),
+    ],
+)
 def test_evaluate(
     raw: Path,
     tmp_path: Path,
@@ -48,8 +54,21 @@ def test_evaluate(
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     evaluate.main(
-        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw),
-         "--model", "4b", "--gpu-memory", "5.5", *extra]
+        [
+            "--retriever",
+            name,
+            "--split",
+            "test",
+            "--limit",
+            "5",
+            "--data-dir",
+            str(raw),
+            "--model",
+            "4b",
+            "--gpu-memory",
+            "5.5",
+            *extra,
+        ]
     )
     assert calls == [("4b", "legal", 5.5)]
     rerank = name == "rerank"
@@ -99,7 +118,9 @@ def test_evaluate_rejects_incomplete_test_split(raw: Path, tmp_path: Path, monke
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw)])
 
 
-def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_evaluate_rejects_corpus_missing_gold_articles(
+    raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = tmp_path / "raw"
     data.mkdir()
     for f in raw.iterdir():

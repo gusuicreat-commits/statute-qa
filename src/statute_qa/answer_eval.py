@@ -40,15 +40,45 @@ class _Record:
     cached: bool
 
 
+def _law(article: Article) -> str:
+    return article.name.rsplit("第", 1)[0]
+
+
+def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, Article]) -> list[list[dict[str, Any]]]:
+    """每题换成另一道题的前 top 条，且两边涉及的法律（标准答案和各自候选）互不相同。"""
+    tops = [q["hits"][:top] for q in queries]
+    laws = [
+        {_law(corpus[i]) for i in q["gold_ids"]} | {_law(corpus[h["article_id"]]) for h in t}
+        for q, t in zip(queries, tops, strict=True)
+    ]
+    picked = []
+    for i in range(len(queries)):
+        offsets = [(i + len(queries) // 2 + k) % len(queries) for k in range(len(queries))]
+        j = next((j for j in offsets if j != i and laws[i].isdisjoint(laws[j])), None)
+        if j is None:
+            raise SystemExit(f"题 {queries[i]['query_id']} 找不到涉及法律完全不同的另一道题，题目太少")
+        picked.append(tops[j])
+    return picked
+
+
+def _candidates(
+    queries: list[dict[str, Any]], mode: str, top: int, corpus: dict[int, Article]
+) -> list[list[dict[str, Any]]]:
+    if mode == "unrelated":
+        return _unrelated_hits(queries, top, corpus)
+    if mode == "no-gold":
+        return [[h for h in q["hits"] if h["article_id"] not in set(q["gold_ids"])][:top] for q in queries]
+    return [q["hits"][:top] for q in queries]
+
+
 def _evaluate_query(
     query: dict[str, Any],
+    hits: list[dict[str, Any]],
     *,
     args: argparse.Namespace,
     corpus: dict[int, Article],
     client: ChatClient,
 ) -> _Record:
-    gold = set(query["gold_ids"])
-    hits = [h for h in query["hits"] if args.mode == "normal" or h["article_id"] not in gold][: args.top]
     ids = [h["article_id"] for h in hits]
     completion = None
     seconds = 0.0
@@ -131,7 +161,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="STARD 带出处回答与拒答评测")
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--top", type=int, default=5)
-    parser.add_argument("--mode", choices=("normal", "no-gold"), default="normal")
+    parser.add_argument("--mode", choices=("normal", "no-gold", "unrelated"), default="normal")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--workers", type=int, default=3)
@@ -141,6 +171,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--top、--workers 和 --limit 必须大于 0")
     if args.min_score is not None and not math.isfinite(args.min_score):
         parser.error("--min-score 必须是有限数")
+    if args.min_score is not None and args.mode == "unrelated":
+        parser.error("unrelated 模式的候选来自别的题，检索分数和本题无关，不能用 --min-score")
     return args
 
 
@@ -153,10 +185,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("法条库条数或 corpus_sha256 与来源检索结果不一致")
     load_env()
     client = client_from_env()
-    evaluate = partial(_evaluate_query, args=args, corpus={a.id: a for a in articles}, client=client)
+    corpus = {a.id: a for a in articles}
+    evaluate = partial(_evaluate_query, args=args, corpus=corpus, client=client)
     queries = sorted(source["queries"][: args.limit], key=lambda q: q["query_id"])
+    candidates = _candidates(queries, args.mode, args.top, corpus)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        rows = list(pool.map(evaluate, queries))
+        rows = list(pool.map(evaluate, queries, candidates))
     metrics = _summarize(rows, args.mode)
     result = {
         "config": {

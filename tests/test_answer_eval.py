@@ -201,3 +201,33 @@ def test_call_error_is_recorded_and_run_continues(
     (path,) = (tmp_path / "runs").glob("*.json")
     rows = json.loads(path.read_text())["queries"]
     assert [(r["query_id"], r["reason"]) for r in rows] == [(15, None), (19, "call_error")]
+
+
+def _q(gold: int, hit: int) -> dict[str, object]:
+    return {"query_id": gold * 100 + hit, "gold_ids": [gold], "hits": [{"article_id": hit, "score": 1.0}]}
+
+
+def test_unrelated_candidates_share_no_law_with_question(articles: list[Article]) -> None:
+    corpus = {a.id: a for a in articles}
+    # 题号 0..3；按“往后数一半”找候选，和本题标准答案或本题候选涉及同一部法律的跳过。
+    queries = [_q(17, 17), _q(24, 24), _q(73, 24), _q(39, 24)]
+    picked = answer_eval._candidates(queries, "unrelated", 1, corpus)
+    assert [[h["article_id"] for h in hits] for hits in picked] == [[24], [17], [17], [17]]
+
+
+def test_unrelated_stops_when_every_other_question_shares_a_law(articles: list[Article]) -> None:
+    corpus = {a.id: a for a in articles}
+    with pytest.raises(SystemExit, match="找不到"):
+        answer_eval._candidates([_q(17, 24), _q(24, 17)], "unrelated", 1, corpus)
+
+
+def test_law_name_drops_article_number() -> None:
+    assert answer_eval._law(Article(1, "中华人民共和国刑法第二百九十三条之一", "")) == "中华人民共和国刑法"
+    assert answer_eval._law(Article(2, "最高人民法院关于审理劳动争议案件适用法律问题的解释（一）第四十五条", "")) == (
+        "最高人民法院关于审理劳动争议案件适用法律问题的解释（一）"
+    )
+
+
+def test_unrelated_rejects_min_score(run_file: Path, raw: Path) -> None:
+    with pytest.raises(SystemExit):
+        answer_eval.main(["--run", str(run_file), "--mode", "unrelated", "--min-score", "0.1", "--data-dir", str(raw)])
