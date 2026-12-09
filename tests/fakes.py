@@ -25,3 +25,16 @@ class FakeEmbedder:
     def embed_queries(self, texts: list[str]) -> NDArray[np.float32]:
         self.query_calls.append(texts)
         return self.vectors(texts)
+
+
+class FakeScorer:
+    def __init__(self, model_id: str = "test-reranker", instruction: str = "相关法条") -> None:
+        self.model_id = model_id
+        self.instruction = instruction
+        self.precision = "bfloat16"
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        self.calls.append((query, documents))
+        keywords = [word for word in ["工资", "遗产", "押金", "借款"] if word in query]
+        return [float(sum(word in doc for word in keywords)) for doc in documents]

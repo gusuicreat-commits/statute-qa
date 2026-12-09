@@ -2,18 +2,22 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeScorer
 
 from statute_qa import evaluate
 
 
-@pytest.mark.parametrize("name", ["dense", "hybrid"])
+@pytest.mark.parametrize(("name", "extra"), [
+    ("dense", []), ("hybrid", []), ("hybrid", ["--bm25-weight", "0.3"]),
+    ("rerank", []), ("rerank", ["--reranker", "4b", "--rerank-instruction", "generic"]),
+])
 def test_evaluate(
     raw: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     name: str,
+    extra: list[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
     calls: list[tuple[str, str, float | None]] = []
@@ -22,13 +26,25 @@ def test_evaluate(
         calls.append((model, instruction, gpu_memory_gb))
         return FakeEmbedder()
 
+    scorer_calls: list[tuple[str, str, float | None]] = []
+
+    def fake_scorer(model: str, instruction: str, gpu_memory_gb: float | None) -> FakeScorer:
+        scorer_calls.append((model, instruction, gpu_memory_gb))
+        return FakeScorer()
+
     monkeypatch.setattr(evaluate, "LocalQwenEmbedder", fake)
+    monkeypatch.setattr(evaluate, "LocalQwenReranker", fake_scorer)
     monkeypatch.setattr(evaluate, "OFFICIAL_TEST_SIZE", 2)
     monkeypatch.setattr(evaluate, "OFFICIAL_CORPUS_SIZE", 5)
     evaluate.main(
-        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw), "--model", "4b", "--gpu-memory", "5.5"]
+        ["--retriever", name, "--split", "test", "--limit", "5", "--data-dir", str(raw),
+         "--model", "4b", "--gpu-memory", "5.5", *extra]
     )
     assert calls == [("4b", "legal", 5.5)]
+    rerank = name == "rerank"
+    instruction = "generic" if "--rerank-instruction" in extra else "legal"
+    size = "4b" if "--reranker" in extra else "0.6b"
+    assert scorer_calls == ([(size, instruction, 5.5)] if rerank else [])
     (path,) = (tmp_path / "runs").glob(f"*Z-{name}-test.json")
     result = json.loads(path.read_text(encoding="utf-8"))
     assert result["config"] == {
@@ -36,6 +52,13 @@ def test_evaluate(
         "model": "test-embedder",
         "instruction": "legal",
         "precision": "float32",
+        "bm25_weight": (0.3 if extra else 1.0) if name == "hybrid" else None,
+        "reranker": "test-reranker" if rerank else None,
+        "rerank_instruction": instruction if rerank else None,
+        "rerank_precision": "bfloat16" if rerank else None,
+        "rerank_depth": 50 if rerank else None,
+        "mean_candidates": 5.0 if rerank else None,
+        "max_candidates": 5 if rerank else None,
         "split": "test",
         "num_queries": 2,
         "seed": 20261208,
@@ -77,10 +100,12 @@ def test_evaluate_rejects_corpus_missing_gold_articles(raw: Path, tmp_path: Path
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(data)])
 
 
-def test_bm25_rejects_vector_options(raw: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(("option", "value"), [("--model", "0.6b"), ("--instruction", "legal"), ("--gpu-memory", "0")])
+def test_bm25_rejects_vector_options(raw: Path, capsys: pytest.CaptureFixture[str], option: str, value: str) -> None:
     with pytest.raises(SystemExit):
-        evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw), "--model", "4b"])
-    assert "只对 dense、hybrid 生效" in capsys.readouterr().err
+        evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw), option, value])
+    error = capsys.readouterr().err
+    assert option in error and "只对 dense、hybrid、rerank 生效" in error
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
@@ -88,3 +113,26 @@ def test_rejects_bad_gpu_memory(raw: Path, capsys: pytest.CaptureFixture[str], v
     with pytest.raises(SystemExit):
         evaluate.main(["--retriever", "dense", "--split", "test", "--data-dir", str(raw), "--gpu-memory", value])
     assert "--gpu-memory 必须是大于 0 的数" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_rejects_bad_bm25_weight(capsys: pytest.CaptureFixture[str], value: str) -> None:
+    with pytest.raises(SystemExit):
+        evaluate.main(["--retriever", "hybrid", "--split", "tune", "--bm25-weight", value])
+    assert "--bm25-weight 必须是大于 0 的数" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["bm25", "dense", "rerank"])
+def test_weight_is_only_for_hybrid(capsys: pytest.CaptureFixture[str], name: str) -> None:
+    with pytest.raises(SystemExit):
+        evaluate.main(["--retriever", name, "--split", "tune", "--bm25-weight", "1"])
+    assert "--bm25-weight 只对 hybrid 生效" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["bm25", "dense", "hybrid"])
+@pytest.mark.parametrize(("option", "value"), [("--reranker", "0.6b"), ("--rerank-instruction", "legal")])
+def test_rerank_options_only_for_rerank(capsys: pytest.CaptureFixture[str], name: str, option: str, value: str) -> None:
+    with pytest.raises(SystemExit):
+        evaluate.main(["--retriever", name, "--split", "tune", option, value])
+    error = capsys.readouterr().err
+    assert option in error and "只对 rerank 生效" in error

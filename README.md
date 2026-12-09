@@ -14,9 +14,15 @@
 uv run python -m statute_qa.evaluate --retriever bm25 --split tune
 uv run python -m statute_qa.evaluate --retriever dense --split tune
 uv run python -m statute_qa.evaluate --retriever hybrid --split tune
+uv run python -m statute_qa.evaluate --retriever hybrid --bm25-weight 0.3 --split tune
+uv run python -m statute_qa.evaluate --retriever rerank --model 0.6b --reranker 0.6b --rerank-instruction legal --split tune
 ```
 
-三条命令分别使用 jieba 分词的 BM25、Qwen3-Embedding-0.6B 向量检索，以及合并两路前 50 名的 RRF。向量检索默认用 0.6B 模型和中文法律任务说明；`--model 4b` 换成 Qwen3-Embedding-4B；`--instruction generic` 换成通用英文说明，`--instruction none` 不加说明。设备由 sentence-transformers 自动选择（NVIDIA 显卡需要装能识别 CUDA 的 PyTorch），精度按模型自带配置，写在结果文件的 `precision` 里。显存装不下 4B 模型时（例如 8 GB 显卡），加 `--gpu-memory 5.5` 只在显卡上放 5.5 GB，其余层放在内存里，计算精度不变。首次运行向量检索需要取得模型权重并编码全库法条。索引和向量保存在 `data/cache/`，后续运行可以复用。`--limit 5` 只取集合的前 5 道题，检索范围仍是整个语料库。
+`bm25` 用 jieba 分词做关键词检索，`dense` 用 Qwen3-Embedding 做向量检索。`hybrid` 取两路各自的前 50 名，用 RRF 合并。两路权重默认都是 1。仅 `hybrid` 支持 `--bm25-weight`，取值须为有限正数。例如设为 0.3 时，BM25 一路的贡献乘以 0.3，向量权重仍为 1。
+
+`rerank` 取 BM25 和向量检索各自前 50 条法条的并集，每题最多 100 条候选。Qwen3-Reranker 给每个「问题、法条」对打分，按分数取前 50 条。仅 `rerank` 支持 `--reranker 0.6b|4b`（默认 `0.6b`）和 `--rerank-instruction legal|generic`（默认中文法律说明 `legal`，`generic` 为模型的通用英文说明）。重排分数按题缓存在 `data/cache/`。语料、重排模型版本和重排说明相同时，再次检索只给新增候选打分。
+
+`dense`、`hybrid` 和 `rerank` 的向量检索默认用 0.6B 模型和中文法律任务说明。`--model 4b` 换成 Qwen3-Embedding-4B，`--instruction generic` 换成通用英文说明，`--instruction none` 不加说明。设备由 sentence-transformers 自动选择（NVIDIA 显卡需要装能识别 CUDA 的 PyTorch），精度按模型自带配置，写在结果文件的 `precision` 里。首次运行需要取得向量模型权重并编码全库法条。索引、法条向量和问题向量保存在 `data/cache/`，所需向量全部命中缓存时跳过向量模型权重加载。`--gpu-memory 5.5` 给每个模型分配最多 5.5 GiB 显存用于放置模型层，其余层放在内存里。重排时这个参数同时传给向量模型和重排模型。`--limit 5` 只取集合的前 5 道题，检索范围仍是整个语料库。
 
 调参使用 `tune`，它是从 1,235 道训练题中以种子 `20261208` 抽出的 200 题，按题号排序。参数确定后，把命令中的 `--split tune` 改成 `--split test`，即可在官方验证集的 308 题上做最终测试。用 `--split train` 可评测全部训练题。
 

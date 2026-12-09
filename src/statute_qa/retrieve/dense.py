@@ -1,15 +1,20 @@
-import os
+from __future__ import annotations
+
 import shutil
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
 from ..data import Article, corpus_hash
+from ._qwen import LOCAL_IMPORT_ERROR, check_device_map, model_kwargs
 from .base import Hit
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 
 class Embedder(Protocol):
@@ -37,35 +42,39 @@ INSTRUCTIONS = {
 
 class LocalQwenEmbedder:
     def __init__(self, model: str = "0.6b", instruction: str = "legal", gpu_memory_gb: float | None = None) -> None:
-        # transformers 默认会从网上下载加速算子并执行；关掉，保证不同机器跑的是同一份代码。
-        os.environ.setdefault("USE_HUB_KERNELS", "NO")
         try:
-            from sentence_transformers import SentenceTransformer
+            from transformers import AutoConfig
         except ImportError as error:
-            raise ImportError(
-                "本地向量检索需要 sentence-transformers 和 torch，请运行 uv sync --extra local"
-            ) from error
-        name, revision = MODELS[model]
-        self.model_id = f"{name}@{revision}"
+            raise ImportError(LOCAL_IMPORT_ERROR) from error
+        self.name, self.revision = MODELS[model]
+        self.model_id = f"{self.name}@{self.revision}"
         self.query_prompt = INSTRUCTIONS[instruction]
-        # 不指定设备时由 sentence-transformers 自动选择（NVIDIA 显卡、Apple 芯片或 CPU）；精度按模型自带配置。
-        # 显存装不下整个模型时，限制显卡上放多少，其余层放在内存里，计算精度不变，只是慢一些。
-        kwargs = {}
-        if gpu_memory_gb is not None:
-            import psutil
+        self.gpu_memory_gb = gpu_memory_gb
+        self.model: SentenceTransformer | None = None
+        config = AutoConfig.from_pretrained(self.name, revision=self.revision)
+        dtype = getattr(config, "dtype", None) or getattr(config, "torch_dtype", None)
+        if dtype is None:
+            raise ValueError(f"{self.model_id} 的配置缺少模型精度")
+        self.precision = str(dtype).removeprefix("torch.")
 
-            # 明确给出内存预算，放不下显卡的层进内存而不是落到磁盘。
-            cpu_gb = psutil.virtual_memory().available / 2**30
-            kwargs = {"device_map": "auto", "max_memory": {0: f"{gpu_memory_gb}GiB", "cpu": f"{cpu_gb:.0f}GiB"}}
-        self.model = SentenceTransformer(name, revision=revision, model_kwargs=kwargs)
-        if gpu_memory_gb is not None:
-            placed = set(getattr(self.model[0].auto_model, "hf_device_map", {}).values())
-            if "disk" in placed:
-                raise RuntimeError("显卡和内存都放不下模型，有部分层落到了磁盘；请调大 --gpu-memory 或换更大内存的机器")
-        self.precision = str(self.model.dtype).removeprefix("torch.")
+    def _load_model(self) -> SentenceTransformer:
+        if self.model is None:
+            try:
+                kwargs = model_kwargs(self.gpu_memory_gb)
+                from sentence_transformers import SentenceTransformer
+            except ImportError as error:
+                raise ImportError(LOCAL_IMPORT_ERROR) from error
+            model = SentenceTransformer(self.name, revision=self.revision, model_kwargs=kwargs)
+            if self.gpu_memory_gb is not None:
+                check_device_map(model[0].auto_model)
+            actual = str(model.dtype).removeprefix("torch.")
+            if actual != self.precision:
+                raise RuntimeError(f"向量模型加载精度 {actual} 与配置精度 {self.precision} 不一致")
+            self.model = model
+        return self.model
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
-        vectors = self.model.encode(
+        vectors = self._load_model().encode(
             texts,
             prompt=prompt,
             normalize_embeddings=True,
