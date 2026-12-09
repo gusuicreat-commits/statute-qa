@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fakes import FakeChatClient
 
-from statute_qa.llm import CachedChatClient, Completion, HttpChatClient, client_from_env, load_env
+from statute_qa.llm import BadResponse, CachedChatClient, Completion, HttpChatClient, client_from_env, load_env
 
 MESSAGES = [{"role": "user", "content": "问题"}]
 
@@ -63,7 +63,8 @@ def test_cache_key_and_original_usage(tmp_path: Path) -> None:
     inner = FakeChatClient({"问题": original, "新问题": original})
     client = CachedChatClient(inner, tmp_path)
     assert client.complete(MESSAGES) == original
-    key = sha256(json.dumps({"model": inner.model, "messages": MESSAGES}, ensure_ascii=False, sort_keys=True).encode())
+    request = {"endpoint": inner.endpoint, "model": inner.model, "messages": MESSAGES}
+    key = sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode())
     assert (tmp_path / "llm" / f"{key.hexdigest()}.json").is_file()
     fresh_client = CachedChatClient(inner, tmp_path)
     assert fresh_client.complete([{"content": "问题", "role": "user"}]) == replace(original, cached=True)
@@ -71,16 +72,37 @@ def test_cache_key_and_original_usage(tmp_path: Path) -> None:
     assert client.complete([{"role": "user", "content": "新问题"}]) == original
     inner.model = "other-model"
     assert client.complete(MESSAGES) == original
-    assert inner.calls == ["问题", "新问题", "问题"]
+    inner.endpoint = "https://other.example/v1"
+    assert client.complete(MESSAGES) == original
+    assert inner.calls == ["问题", "新问题", "问题", "问题"]
 
 
-def test_http_empty_reply_without_usage() -> None:
+def test_http_reply_without_usage() -> None:
     transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": None}}]})
+        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "答"}}]})
     )
     client = HttpChatClient("https://test.invalid", "fake-token", "fake", transport=transport)
     result = client.complete(MESSAGES)
-    assert result.text == "" and result.prompt_tokens is None and result.completion_tokens is None
+    assert result.text == "答" and result.prompt_tokens is None and result.completion_tokens is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"choices": None},
+        {"choices": []},
+        {"choices": [{"message": {"content": None}}]},
+        {"choices": [{"message": {"content": "答"}}], "usage": {"prompt_tokens": "42"}},
+        {"choices": [{"message": {"content": "答"}}], "usage": {"completion_tokens": -1}},
+        {"choices": [{"message": {"content": "答"}}], "usage": "坏"},
+    ],
+)
+def test_http_rejects_unusable_reply(body: object, tmp_path: Path) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    client = CachedChatClient(HttpChatClient("https://test.invalid", "k", "fake", transport=transport), tmp_path)
+    with pytest.raises(BadResponse):
+        client.complete(MESSAGES)
+    assert not list((tmp_path / "llm").glob("*.json"))
 
 
 def test_env_file_and_process_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

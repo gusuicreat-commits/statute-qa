@@ -89,3 +89,10 @@ def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Art
     checked, _ = answer_question(client, "工资？", articles)
     assert checked == Checked(False, "format_error", "", (), 0, (), ())
     assert client.calls == ["合同？", "工资？"]
+
+
+@pytest.mark.parametrize("answer", ["应当按月支付。", "见[1][2]。", "见[2]。"])
+def test_every_marked_ref_needs_a_verified_quote(articles: list[Article], answer: str) -> None:
+    reply = REPLY | {"answer": answer, "citations": [{"ref": 1, "quote": "工资应当按月支付。"}]}
+    checked = check(reply, articles)
+    assert not checked.answered and checked.reason == "unsupported_ref" and checked.valid_refs == (1,)

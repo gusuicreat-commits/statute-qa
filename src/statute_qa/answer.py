@@ -69,6 +69,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
         if 1 <= ref <= len(articles) and len(quote) >= 6 and quote in contents[ref - 1]:
             valid.append(ref)
     bad = tuple(sorted({n for n in refs if not 1 <= n <= len(articles)}))
+    marked = {int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])}
     reason = None
     if bad:
         reason = "bad_ref"
@@ -76,6 +77,9 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
         reason = "model_refused"
     elif not valid:
         reason = "no_valid_citation"
+    elif not marked or not marked <= set(valid):
+        # 正文里标的每个编号都要有一条核对通过的原文摘录。
+        reason = "unsupported_ref"
     return Checked(
         reason is None,
         reason,

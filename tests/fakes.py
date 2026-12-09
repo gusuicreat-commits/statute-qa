@@ -6,6 +6,7 @@ from statute_qa.llm import Completion
 
 class FakeChatClient:
     model = "test-chat"
+    endpoint = "https://fake.example/v1"
 
     def __init__(self, replies: dict[str, Completion | Exception]) -> None:
         self.replies = replies

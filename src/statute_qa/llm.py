@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import perf_counter
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 
@@ -24,6 +24,9 @@ class ChatClient(Protocol):
     @property
     def model(self) -> str: ...
 
+    @property
+    def endpoint(self) -> str: ...
+
     def complete(self, messages: list[dict[str, str]]) -> Completion: ...
 
 
@@ -36,7 +39,8 @@ class HttpChatClient:
         timeout: float = 90.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.endpoint = base_url.rstrip("/")
+        self.url = self.endpoint + "/chat/completions"
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self.model = model
         self.timeout = timeout
@@ -56,16 +60,33 @@ class HttpChatClient:
                 if not response.is_server_error or attempt:
                     response.raise_for_status()
                     break
-        data = response.json()
-        usage = data.get("usage") or {}
-        content = data["choices"][0]["message"].get("content")
-        return Completion(
-            text=content if isinstance(content, str) else "",
-            prompt_tokens=usage.get("prompt_tokens"),
-            completion_tokens=usage.get("completion_tokens"),
-            seconds=perf_counter() - start,
-            cached=False,
-        )
+        return _parse_completion(response.json(), perf_counter() - start)
+
+
+class BadResponse(ValueError):
+    """接口返回 200 但内容不可用。"""
+
+
+def _token(usage: dict[str, Any], key: str) -> int | None:
+    value = usage.get(key)
+    if value is None or (type(value) is int and value >= 0):
+        return value
+    raise BadResponse(f"接口返回的 {key} 不是非负整数")
+
+
+def _parse_completion(data: Any, seconds: float) -> Completion:
+    # 写缓存前先核对结构：中转站偶尔返回 200 但内容残缺，这种回复按调用失败处理。
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise BadResponse("接口返回缺少 choices")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise BadResponse("接口返回缺少文本内容")
+    usage = data.get("usage") or {}
+    if not isinstance(usage, dict):
+        raise BadResponse("接口返回的 usage 格式不对")
+    return Completion(content, _token(usage, "prompt_tokens"), _token(usage, "completion_tokens"), seconds, False)
 
 
 class CachedChatClient:
@@ -80,8 +101,15 @@ class CachedChatClient:
     def model(self) -> str:
         return self.inner.model
 
+    @property
+    def endpoint(self) -> str:
+        return self.inner.endpoint
+
     def complete(self, messages: list[dict[str, str]]) -> Completion:
-        request = json.dumps({"model": self.model, "messages": messages}, ensure_ascii=False, sort_keys=True)
+        # 接口地址进缓存键：换中转站时不会读到上一个接口的回复。地址不含密钥。
+        request = json.dumps(
+            {"endpoint": self.endpoint, "model": self.model, "messages": messages}, ensure_ascii=False, sort_keys=True
+        )
         key = sha256(request.encode()).hexdigest()
         path = self.cache / f"{key}.json"
         with self._guard:

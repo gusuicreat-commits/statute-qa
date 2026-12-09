@@ -82,6 +82,7 @@ def test_answer_eval(
     assert result["config"] == {
         "mode": mode,
         "model": "test-chat",
+        "endpoint_host": "fake.example",
         "top": 2,
         "min_score": 0.5,
         "limit": None,
@@ -93,6 +94,7 @@ def test_answer_eval(
     assert [r["query_id"] for r in rows] == [4, 7, 15, 19, 22]
     assert all(r["mode"] == mode for r in rows) and rows[-1]["question"] == "遗产归谁？\n谁来管理？"
     assert rows[0]["reason"] == "low_score" and "借款要按期还吗？" not in client.calls
+    assert rows[0]["prompt_tokens"] is None and rows[0]["seconds"] == 0
     assert rows[3] == {
         "query_id": 19,
         "question": "押金什么时候退？",
@@ -122,8 +124,9 @@ def test_answer_eval(
             "valid_citation_rate": 4 / 6,
             "answered_gold_hit_rate": 1 / 2,
             "answered_gold_citation_rate": 1 / 3,
-            "mean_prompt_tokens": 20,
-            "mean_completion_tokens": 5,
+            "mean_prompt_tokens": (20 + 40 + 10 + 30) / 4,
+            "mean_completion_tokens": (7 + 9 + 4 + 5) / 4,
+            "unknown_token_calls": 0,
             "mean_seconds": 2,
             "calls": 3,
             "cache_hits": 1,
@@ -140,8 +143,9 @@ def test_answer_eval(
             "valid_citation_rate": 1 / 6,
             "answered_gold_hit_rate": 0,
             "answered_gold_citation_rate": 0,
-            "mean_prompt_tokens": 14,
-            "mean_completion_tokens": 4,
+            "mean_prompt_tokens": 70 / 3,
+            "mean_completion_tokens": 20 / 3,
+            "unknown_token_calls": 0,
             "mean_seconds": 1.5,
             "calls": 2,
             "cache_hits": 1,

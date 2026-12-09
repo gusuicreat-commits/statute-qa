@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -48,14 +50,18 @@ def _evaluate_query(
     hits = [h for h in query["hits"] if args.mode == "normal" or h["article_id"] not in gold][: args.top]
     ids = [h["article_id"] for h in hits]
     completion = None
+    seconds = 0.0
     if args.min_score is not None and (not hits or hits[0]["score"] < args.min_score):
         checked = Checked(False, "low_score", "", (), 0, (), ())
     else:
+        start = perf_counter()
         try:
             checked, completion = answer_question(client, query["question"], [corpus[i] for i in ids])
-        except (httpx.HTTPError, KeyError, IndexError, ValueError):
-            # 中转站断连或返回格式异常：这一题记为调用失败并拒答，不中断整次评测。
+            seconds = completion.seconds
+        except (httpx.HTTPError, ValueError):
+            # 中转站断连或返回内容残缺：这一题记为调用失败并拒答，不中断整次评测；耗时照实记录，token 未知。
             checked = Checked(False, "call_error", "", (), 0, (), ())
+            seconds = perf_counter() - start
     return _Record(
         query_id=query["query_id"],
         question=query["question"],
@@ -69,9 +75,9 @@ def _evaluate_query(
         invalid_citations=checked.invalid_citations,
         bad_refs=checked.bad_refs,
         missing=checked.missing,
-        prompt_tokens=completion.prompt_tokens if completion else 0,
-        completion_tokens=completion.completion_tokens if completion else 0,
-        seconds=completion.seconds if completion else 0.0,
+        prompt_tokens=completion.prompt_tokens if completion else None,
+        completion_tokens=completion.completion_tokens if completion else None,
+        seconds=seconds,
         cached=completion.cached if completion else False,
     )
 
@@ -80,17 +86,17 @@ def _ratio(total: float, count: int) -> float | None:
     return total / count if count else None
 
 
-def _mean_tokens(values: list[int | None]) -> float | None:
-    if None in values:
-        return None
-    return _ratio(sum(n for n in values if n is not None), len(values))
+def _mean_known(values: list[int | None]) -> float | None:
+    known = [n for n in values if n is not None]
+    return _ratio(sum(known), len(known))
 
 
 def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
     answered = [r for r in rows if r.answered]
     valid = sum(len(r.valid_article_ids) for r in rows)
     gold_counts = [sum(i in r.gold_ids for i in r.valid_article_ids) for r in answered]
-    fresh = [r for r in rows if not r.cached and r.reason != "low_score"]
+    called = [r for r in rows if r.reason != "low_score"]
+    fresh = [r for r in called if not r.cached]
     metrics: dict[str, object] = {
         "num_queries": len(rows),
         "answer_rate": _ratio(len(answered), len(rows)),
@@ -98,8 +104,10 @@ def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
         "valid_citation_rate": _ratio(valid, valid + sum(r.invalid_citations for r in rows)),
         "answered_gold_hit_rate": _ratio(sum(n > 0 for n in gold_counts), len(answered)),
         "answered_gold_citation_rate": _ratio(sum(gold_counts), sum(len(r.valid_article_ids) for r in answered)),
-        "mean_prompt_tokens": _mean_tokens([r.prompt_tokens for r in rows]),
-        "mean_completion_tokens": _mean_tokens([r.completion_tokens for r in rows]),
+        # token 只对拿到回复、且接口报了用量的调用求平均；未知的单独计数。
+        "mean_prompt_tokens": _mean_known([r.prompt_tokens for r in called]),
+        "mean_completion_tokens": _mean_known([r.completion_tokens for r in called]),
+        "unknown_token_calls": sum(r.prompt_tokens is None or r.completion_tokens is None for r in called),
         "mean_seconds": _ratio(sum(r.seconds for r in fresh), len(fresh)),
         "calls": len(fresh),
         "cache_hits": sum(r.cached for r in rows),
@@ -144,6 +152,7 @@ def main(argv: list[str] | None = None) -> None:
     result = {
         "config": {
             "model": client.model,
+            "endpoint_host": urlparse(client.endpoint).hostname,
             "top": args.top,
             "mode": args.mode,
             "min_score": args.min_score,
