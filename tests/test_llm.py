@@ -13,7 +13,7 @@ from statute_qa.llm import BadResponse, CachedChatClient, Completion, HttpChatCl
 MESSAGES = [{"role": "user", "content": "问题"}]
 
 
-@pytest.mark.parametrize("first", [200, 502, "connect", "connect-timeout"])
+@pytest.mark.parametrize("first", [200, "connect", "connect-timeout"])
 def test_http_success_and_recovery(first: int | str) -> None:
     calls = 0
 
@@ -28,8 +28,6 @@ def test_http_success_and_recovery(first: int | str) -> None:
                 raise httpx.ConnectError("连不上")
             if first == "connect-timeout":
                 raise httpx.ConnectTimeout("连接超时")
-            if first == 502:
-                return httpx.Response(502)
         return httpx.Response(
             200,
             json={
@@ -67,8 +65,9 @@ def test_truncated_reply_is_not_cached(tmp_path: Path) -> None:
     assert not list((tmp_path / "llm").glob("*.json"))
 
 
-@pytest.mark.parametrize(("status", "count"), [(401, 1), (429, 1), (503, 2)])
-def test_http_status_error(status: int, count: int) -> None:
+@pytest.mark.parametrize("status", [401, 429, 502, 503, 504])
+def test_http_status_error_is_never_resent(status: int) -> None:
+    # 5xx 时请求可能已到上游并计费，重发会重复扣费。
     calls = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -78,7 +77,7 @@ def test_http_status_error(status: int, count: int) -> None:
     client = HttpChatClient("https://test.invalid", "fake-token", "fake", transport=httpx.MockTransport(handle))
     with pytest.raises(httpx.HTTPStatusError, match=str(status)) as exc:
         client.complete(MESSAGES)
-    assert "fake-token" not in str(exc.value) and len(calls) == count
+    assert "fake-token" not in str(exc.value) and len(calls) == 1
 
 
 def test_cache_key_and_original_usage(tmp_path: Path) -> None:
@@ -115,6 +114,8 @@ def test_http_reply_without_usage() -> None:
         {"choices": None},
         {"choices": []},
         {"choices": [{"message": {"content": None}}]},
+        {"choices": [{"message": {"content": ""}}]},
+        {"choices": [{"message": {"content": " \n"}}]},
         {"choices": [{"message": {"content": "答"}}], "usage": {"prompt_tokens": "42"}},
         {"choices": [{"message": {"content": "答"}}], "usage": {"completion_tokens": -1}},
         {"choices": [{"message": {"content": "答"}}], "usage": "坏"},
@@ -144,24 +145,17 @@ def test_env_file_and_process_precedence(tmp_path: Path, monkeypatch: pytest.Mon
     assert os.environ["LLM_API_KEY"] == "test=key"
 
 
-@pytest.mark.parametrize("failures", [1, 2])
-def test_relay_upstream_failure_text_is_retried_once_and_never_cached(failures: int, tmp_path: Path) -> None:
+def test_relay_upstream_failure_text_is_not_resent_or_cached(tmp_path: Path) -> None:
     calls = []
     failure = "AI provider temporarily unavailable\n----\nUpstreamResponseCode: 502\nModel: fake"
 
     def handle(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        text = failure if len(calls) <= failures else "好的回复"
-        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 1}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": failure}}], "usage": {"prompt_tokens": 1}})
 
     client = CachedChatClient(
         HttpChatClient("https://t.invalid", "k", "fake", transport=httpx.MockTransport(handle)), tmp_path
     )
-    if failures == 1:
-        assert client.complete(MESSAGES).text == "好的回复"
-        assert len(list((tmp_path / "llm").glob("*.json"))) == 1
-    else:
-        with pytest.raises(BadResponse, match="上游"):
-            client.complete(MESSAGES)
-        assert not list((tmp_path / "llm").glob("*.json"))
-    assert len(calls) == 2
+    with pytest.raises(BadResponse, match="上游"):
+        client.complete(MESSAGES)
+    assert len(calls) == 1 and not list((tmp_path / "llm").glob("*.json"))

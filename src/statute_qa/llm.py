@@ -50,32 +50,18 @@ class HttpChatClient:
         start = perf_counter()
         payload = {"model": self.model, "messages": messages, "temperature": 0}
         with httpx.Client(timeout=self.timeout, transport=self.transport) as http:
-            for attempt in range(2):
-                try:
-                    response = http.post(self.url, headers=self.headers, json=payload)
-                except (httpx.ConnectError, httpx.ConnectTimeout):
-                    # 只重试确定没发出去的请求；读超时等情况上游可能已经计费，不重发。
-                    if attempt:
-                        raise
-                    continue
-                if response.is_server_error and not attempt:
-                    continue
-                response.raise_for_status()
-                try:
-                    return _parse_completion(response.json(), perf_counter() - start)
-                except UpstreamFailure:
-                    # 中转站把上游 502 包成 200 的普通回复返回，按 5xx 同样重试一次。
-                    if attempt:
-                        raise
-        raise AssertionError("unreachable")
+            try:
+                response = http.post(self.url, headers=self.headers, json=payload)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # 只重试确定没发出去的请求。请求一旦发出（读超时、断开、5xx、中转站报上游失败），
+                # 上游可能已经计费，一律不重发：这题记为调用失败且不缓存，重跑评测时再补。
+                response = http.post(self.url, headers=self.headers, json=payload)
+            response.raise_for_status()
+            return _parse_completion(response.json(), perf_counter() - start)
 
 
 class BadResponse(ValueError):
     """接口返回 200 但内容不可用。"""
-
-
-class UpstreamFailure(BadResponse):
-    """中转站返回 200，但正文是“上游暂时不可用”的错误说明。"""
 
 
 # 实测（2026-12-09）：中转站在上游 502 时返回 200，正文以这行开头并带 UpstreamResponseCode。
@@ -98,10 +84,10 @@ def _parse_completion(data: Any, seconds: float) -> Completion:
         raise BadResponse("回复被截断")
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str):
+    if not isinstance(content, str) or not content.strip():
         raise BadResponse("接口返回缺少文本内容")
     if any(marker in content for marker in _UPSTREAM_MARKERS):
-        raise UpstreamFailure("中转站报告上游暂时不可用")
+        raise BadResponse("中转站报告上游暂时不可用")
     usage = data.get("usage") or {}
     if not isinstance(usage, dict):
         raise BadResponse("接口返回的 usage 格式不对")
