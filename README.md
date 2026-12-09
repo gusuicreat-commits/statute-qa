@@ -34,10 +34,14 @@ uv run python -m statute_qa.evaluate --retriever hybrid --split tune
 | --- | ---: | ---: | ---: |
 | BM25（jieba 分词） | 40.41% | 56.30% | 0.3365 |
 | Qwen3-Embedding-0.6B 向量检索 | 62.75% | 81.00% | 0.5418 |
-| 两路 RRF 融合 | 57.86% | 77.90% | 0.4666 |
+| 两路 RRF 融合（BM25 + 0.6B） | 57.86% | 77.90% | 0.4666 |
+| Qwen3-Embedding-4B 向量检索 | 72.49% | 88.01% | 0.6075 |
 
 - BM25 的 Recall@10 为 40.41%，与论文报告的 39.4% 接近。
-- 0.6B 向量检索的 Recall@10 高于上面两个公开数字。公开的 4B 结果（[seek-far/stard_lab](https://github.com/seek-far/stard_lab) 的一阶段检索，同一份 308 题）没有写明问题前加了什么任务说明，两者设置不完全相同，不能据此认为 0.6B 比 4B 强。
-- 任务说明对本项目的 0.6B 模型影响明显：在调参集 200 题上，用本项目的中文法律说明 Recall@10 为 63.88%，换成 Qwen 官方的通用英文说明 `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` 为 58.23%，不加说明为 56.90%。在 `--retriever dense --split tune` 后面分别加 `--instruction legal`、`--instruction generic`、`--instruction none` 复现。
+- 同样用中文法律说明、同样的 bfloat16 精度，4B 比 0.6B 的 Recall@10 高 9.74 个百分点（72.49% 对 62.75%）。
+- 公开的 4B 结果（[seek-far/stard_lab](https://github.com/seek-far/stard_lab) 的一阶段检索，同一份 308 题）为 60.36%，没有写明问题前加了什么任务说明。本项目的 4B 换成通用英文说明后为 67.97%，仍高于该结果，说明两边还有别的设置不同（例如法条文本的拼法或截断长度），目前没能复现它。
+- 任务说明对本项目的 0.6B 模型影响明显：在调参集 200 题上，用本项目的中文法律说明 Recall@10 为 63.88%，换成 Qwen 官方的通用英文说明 `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` 为 58.23%，不加说明为 56.90%。在 `--retriever dense --split tune` 后面分别加 `--instruction legal`、`--instruction generic`、`--instruction none` 复现。4B 在同一调参集上依次为 66.38%、65.20%、60.92%：不加说明都明显吃亏，但通用说明和中文法律说明的差距从 0.6B 的 5.65 个百分点缩小到 1.18 个百分点。
+- 4B 在调参集（66.38%）和测试集（72.49%）上差了 6 个百分点，0.6B 两边差约 1 个百分点。调参集只有 200 题，单题波动大，比较不同设置时以同一集合内的差距为准。
 - 等权 RRF 融合在这次测试中让 Recall@10 比单用向量检索下降 4.89 个百分点（40 题下降、20 题上升），原因留到阶段 2 逐题分析。
-- 在 Apple M4 上，首次运行（调参集 200 题，含编码全库 55,348 条法条并写入缓存）整次评测约 53 分钟；复用法条向量缓存后，测试集 308 题整次评测约 14 秒。以上都含数据读取、模型加载和计分。
+- 同一套代码换机器结果基本不变：0.6B 在 RTX 5070 笔记本显卡上测试集 Recall@10 为 62.80%（Apple M4 上 62.75%），308 题中 306 题的单题 Recall@10 相同，差别来自不同硬件上浮点计算的细微差异。
+- 在 Apple M4 上，首次运行（调参集 200 题，含编码全库 55,348 条法条并写入缓存）整次评测约 53 分钟；复用法条向量缓存后，测试集 308 题整次评测约 14 秒。在 RTX 5070 笔记本显卡（8 GB 显存）上，0.6B 编码全库并跑完测试集整次约 6 分钟；4B 装不下整张显卡，用 `--gpu-memory 5.5` 把一部分层放在内存里，编码全库约 3 小时 55 分钟。以上都含数据读取、模型加载和计分。
