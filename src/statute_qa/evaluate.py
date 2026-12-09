@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,8 +66,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.retriever == "bm25" and (args.model or args.instruction or args.gpu_memory):
         parser.error("--model、--instruction 和 --gpu-memory 只对 dense、hybrid 生效")
-    if args.gpu_memory is not None and args.gpu_memory <= 0:
-        parser.error("--gpu-memory 必须大于 0")
+    if args.gpu_memory is not None and not (math.isfinite(args.gpu_memory) and args.gpu_memory > 0):
+        parser.error("--gpu-memory 必须是大于 0 的数")
     args.model = args.model or "0.6b"
     args.instruction = args.instruction or "legal"
     if args.limit is not None and args.limit <= 0:

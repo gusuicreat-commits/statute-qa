@@ -81,3 +81,10 @@ def test_bm25_rejects_vector_options(raw: Path, capsys: pytest.CaptureFixture[st
     with pytest.raises(SystemExit):
         evaluate.main(["--retriever", "bm25", "--split", "test", "--data-dir", str(raw), "--model", "4b"])
     assert "只对 dense、hybrid 生效" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_rejects_bad_gpu_memory(raw: Path, capsys: pytest.CaptureFixture[str], value: str) -> None:
+    with pytest.raises(SystemExit):
+        evaluate.main(["--retriever", "dense", "--split", "test", "--data-dir", str(raw), "--gpu-memory", value])
+    assert "--gpu-memory 必须是大于 0 的数" in capsys.readouterr().err

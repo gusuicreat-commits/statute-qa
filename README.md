@@ -38,7 +38,7 @@ uv run python -m statute_qa.evaluate --retriever hybrid --split tune
 | Qwen3-Embedding-4B 向量检索 | 72.49% | 88.01% | 0.6075 |
 
 - BM25 的 Recall@10 为 40.41%，与论文报告的 39.4% 接近。
-- 同样用中文法律说明、同样的 bfloat16 精度，4B 比 0.6B 的 Recall@10 高 9.74 个百分点（72.49% 对 62.75%）。
+- 在同一台 RTX 5070 上、同样用中文法律说明和 bfloat16 精度，4B 比 0.6B 的 Recall@10 高 9.69 个百分点（72.49% 对 62.80%）。
 - 公开的 4B 结果（[seek-far/stard_lab](https://github.com/seek-far/stard_lab) 的一阶段检索，同一份 308 题）为 60.36%，没有写明问题前加了什么任务说明。本项目的 4B 换成通用英文说明后为 67.97%，仍高于该结果，说明两边还有别的设置不同（例如法条文本的拼法或截断长度），目前没能复现它。
 - 任务说明对本项目的 0.6B 模型影响明显：在调参集 200 题上，用本项目的中文法律说明 Recall@10 为 63.88%，换成 Qwen 官方的通用英文说明 `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` 为 58.23%，不加说明为 56.90%。在 `--retriever dense --split tune` 后面分别加 `--instruction legal`、`--instruction generic`、`--instruction none` 复现。4B 在同一调参集上依次为 66.38%、65.20%、60.92%：不加说明都明显吃亏，但通用说明和中文法律说明的差距从 0.6B 的 5.65 个百分点缩小到 1.18 个百分点。
 - 4B 在调参集（66.38%）和测试集（72.49%）上差了 6 个百分点，0.6B 两边差约 1 个百分点。调参集只有 200 题，单题波动大，比较不同设置时以同一集合内的差距为准。

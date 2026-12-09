@@ -50,8 +50,18 @@ class LocalQwenEmbedder:
         self.query_prompt = INSTRUCTIONS[instruction]
         # 不指定设备时由 sentence-transformers 自动选择（NVIDIA 显卡、Apple 芯片或 CPU）；精度按模型自带配置。
         # 显存装不下整个模型时，限制显卡上放多少，其余层放在内存里，计算精度不变，只是慢一些。
-        kwargs = {} if gpu_memory_gb is None else {"device_map": "auto", "max_memory": {0: f"{gpu_memory_gb}GiB"}}
+        kwargs = {}
+        if gpu_memory_gb is not None:
+            import psutil
+
+            # 明确给出内存预算，放不下显卡的层进内存而不是落到磁盘。
+            cpu_gb = psutil.virtual_memory().available / 2**30
+            kwargs = {"device_map": "auto", "max_memory": {0: f"{gpu_memory_gb}GiB", "cpu": f"{cpu_gb:.0f}GiB"}}
         self.model = SentenceTransformer(name, revision=revision, model_kwargs=kwargs)
+        if gpu_memory_gb is not None:
+            placed = set(getattr(self.model[0].auto_model, "hf_device_map", {}).values())
+            if "disk" in placed:
+                raise RuntimeError("显卡和内存都放不下模型，有部分层落到了磁盘；请调大 --gpu-memory 或换更大内存的机器")
         self.precision = str(self.model.dtype).removeprefix("torch.")
 
     def _encode(self, texts: list[str], prompt: str, progress: bool) -> NDArray[np.float32]:
