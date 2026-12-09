@@ -56,7 +56,8 @@ def test_parse_rejects_wrong_field_types(key: str, value: object) -> None:
 
 def test_valid_quote_across_whitespace(articles: list[Article]) -> None:
     reply = REPLY | {"citations": [{"ref": 1, "quote": "按月\t支付。 不得拖欠\n工资。"}]}
-    assert check(reply, articles) == Checked(True, None, str(REPLY["answer"]), (1,), 0, (), ())
+    expected = Checked(True, None, str(REPLY["answer"]), (1,), 0, (), (), ((1, "按月\t支付。 不得拖欠\n工资。", True),))
+    assert check(reply, articles) == expected
 
 
 @pytest.mark.parametrize(

@@ -54,6 +54,8 @@ class Checked:
     invalid_citations: int
     bad_refs: tuple[int, ...]
     missing: tuple[str, ...]
+    # 每条摘录：(编号, 模型摘的原文, 是否核对通过)，留给人工复核。
+    citations: tuple[tuple[int, str, bool], ...] = ()
 
 
 def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
@@ -62,11 +64,14 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
     refs = [int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])]
     contents = ["".join(a.content.split()) for a in articles]
     valid = []
+    verdicts = []
     for citation in reply["citations"]:
         ref = citation["ref"]
         refs.append(ref)
         quote = "".join(citation["quote"].split())
-        if 1 <= ref <= len(articles) and len(quote) >= 6 and quote in contents[ref - 1]:
+        ok = 1 <= ref <= len(articles) and len(quote) >= 6 and quote in contents[ref - 1]
+        verdicts.append((ref, citation["quote"], ok))
+        if ok:
             valid.append(ref)
     bad = tuple(sorted({n for n in refs if not 1 <= n <= len(articles)}))
     marked = {int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])}
@@ -88,6 +93,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
         len(reply["citations"]) - len(valid),
         bad,
         tuple(reply["missing"]),
+        tuple(verdicts),
     )
 
 

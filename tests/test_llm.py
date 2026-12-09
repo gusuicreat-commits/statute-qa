@@ -13,7 +13,7 @@ from statute_qa.llm import BadResponse, CachedChatClient, Completion, HttpChatCl
 MESSAGES = [{"role": "user", "content": "问题"}]
 
 
-@pytest.mark.parametrize("first", [200, 502, "disconnect", "timeout"])
+@pytest.mark.parametrize("first", [200, 502, "connect", "connect-timeout"])
 def test_http_success_and_recovery(first: int | str) -> None:
     calls = 0
 
@@ -24,10 +24,10 @@ def test_http_success_and_recovery(first: int | str) -> None:
         assert request.headers["Authorization"] == "Bearer fake-token"
         assert json.loads(request.content) == {"model": "fake", "messages": MESSAGES, "temperature": 0}
         if calls == 1:
-            if first == "disconnect":
-                raise httpx.RemoteProtocolError("对端断开")
-            if first == "timeout":
-                raise httpx.ReadTimeout("读取超时")
+            if first == "connect":
+                raise httpx.ConnectError("连不上")
+            if first == "connect-timeout":
+                raise httpx.ConnectTimeout("连接超时")
             if first == 502:
                 return httpx.Response(502)
         return httpx.Response(
@@ -42,6 +42,29 @@ def test_http_success_and_recovery(first: int | str) -> None:
     result = client.complete(MESSAGES)
     assert calls == (1 if first == 200 else 2)
     assert result == Completion("回复", 15, 8, result.seconds, False) and result.seconds >= 0
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("读取超时"), httpx.RemoteProtocolError("对端断开")])
+def test_http_does_not_resend_after_request_was_sent(error: httpx.TransportError) -> None:
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        raise error
+
+    client = HttpChatClient("https://test.invalid", "k", "fake", transport=httpx.MockTransport(handle))
+    with pytest.raises(type(error)):
+        client.complete(MESSAGES)
+    assert len(calls) == 1
+
+
+def test_truncated_reply_is_not_cached(tmp_path: Path) -> None:
+    body = {"choices": [{"message": {"content": '{"can_answer": tr'}, "finish_reason": "length"}]}
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    client = CachedChatClient(HttpChatClient("https://test.invalid", "k", "fake", transport=transport), tmp_path)
+    with pytest.raises(BadResponse, match="截断"):
+        client.complete(MESSAGES)
+    assert not list((tmp_path / "llm").glob("*.json"))
 
 
 @pytest.mark.parametrize(("status", "count"), [(401, 1), (429, 1), (503, 2)])

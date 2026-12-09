@@ -33,6 +33,7 @@ class _Record:
     invalid_citations: int
     bad_refs: tuple[int, ...]
     missing: tuple[str, ...]
+    citations: list[dict[str, object]]
     prompt_tokens: int | None
     completion_tokens: int | None
     seconds: float
@@ -75,6 +76,10 @@ def _evaluate_query(
         invalid_citations=checked.invalid_citations,
         bad_refs=checked.bad_refs,
         missing=checked.missing,
+        citations=[
+            {"ref": ref, "article_id": ids[ref - 1] if 1 <= ref <= len(ids) else None, "quote": quote, "valid": ok}
+            for ref, quote, ok in checked.citations
+        ],
         prompt_tokens=completion.prompt_tokens if completion else None,
         completion_tokens=completion.completion_tokens if completion else None,
         seconds=seconds,
@@ -96,10 +101,14 @@ def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
     valid = sum(len(r.valid_article_ids) for r in rows)
     gold_counts = [sum(i in r.gold_ids for i in r.valid_article_ids) for r in answered]
     called = [r for r in rows if r.reason != "low_score"]
+    replied = [r for r in called if r.reason != "call_error"]
     fresh = [r for r in called if not r.cached]
     metrics: dict[str, object] = {
         "num_queries": len(rows),
         "answer_rate": _ratio(len(answered), len(rows)),
+        # 调用失败也算拒答；单列失败率，并只在拿到回复的题里算模型自己拒答的比例，避免把接口故障当成会拒答。
+        "call_error_rate": _ratio(sum(r.reason == "call_error" for r in rows), len(rows)),
+        "model_refusal_rate_among_replies": _ratio(sum(r.reason == "model_refused" for r in replied), len(replied)),
         "refusal_reasons": Counter(r.reason for r in rows if r.reason is not None),
         "valid_citation_rate": _ratio(valid, valid + sum(r.invalid_citations for r in rows)),
         "answered_gold_hit_rate": _ratio(sum(n > 0 for n in gold_counts), len(answered)),

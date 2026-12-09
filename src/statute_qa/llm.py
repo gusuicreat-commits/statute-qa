@@ -53,7 +53,8 @@ class HttpChatClient:
             for attempt in range(2):
                 try:
                     response = http.post(self.url, headers=self.headers, json=payload)
-                except httpx.TransportError:
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    # 只重试确定没发出去的请求；读超时等情况上游可能已经计费，不重发。
                     if attempt:
                         raise
                     continue
@@ -79,6 +80,8 @@ def _parse_completion(data: Any, seconds: float) -> Completion:
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise BadResponse("接口返回缺少 choices")
+    if choices[0].get("finish_reason") == "length":
+        raise BadResponse("回复被截断")
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):

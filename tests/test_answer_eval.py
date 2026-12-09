@@ -108,6 +108,7 @@ def test_answer_eval(
         "invalid_citations": 0,
         "bad_refs": [],
         "missing": [],
+        "citations": [{"ref": 1, "article_id": 17, "quote": "工资应当按月支付。", "valid": True}],
         "prompt_tokens": 40,
         "completion_tokens": 9,
         "seconds": 20,
@@ -120,6 +121,8 @@ def test_answer_eval(
         assert result["metrics"] == {
             "num_queries": 5,
             "answer_rate": 2 / 5,
+            "call_error_rate": 0,
+            "model_refusal_rate_among_replies": 1 / 4,
             "refusal_reasons": {"bad_ref": 1, "model_refused": 1, "low_score": 1},
             "valid_citation_rate": 4 / 6,
             "answered_gold_hit_rate": 1 / 2,
@@ -139,6 +142,8 @@ def test_answer_eval(
         assert result["metrics"] == {
             "num_queries": 5,
             "answer_rate": 1 / 5,
+            "call_error_rate": 0,
+            "model_refusal_rate_among_replies": 0,
             "refusal_reasons": {"bad_ref": 1, "no_valid_citation": 1, "low_score": 2},
             "valid_citation_rate": 1 / 6,
             "answered_gold_hit_rate": 0,

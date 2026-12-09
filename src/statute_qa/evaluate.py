@@ -22,7 +22,9 @@ OFFICIAL_TEST_SIZE = 308
 OFFICIAL_CORPUS_SIZE = 55348
 
 
-def _build_retriever(args: argparse.Namespace, articles: list[Article], cache: Path) -> tuple[Retriever, dict[str, str]]:
+def _build_retriever(
+    args: argparse.Namespace, articles: list[Article], cache: Path
+) -> tuple[Retriever, dict[str, str]]:
     if args.retriever == "bm25":
         return BM25Retriever(articles, cache), {}
     embedder = LocalQwenEmbedder(args.model, args.instruction, args.gpu_memory)
