@@ -1,0 +1,194 @@
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import FakeChatClient
+
+from statute_qa import answer_eval
+from statute_qa.data import Article, corpus_hash, load_queries
+from statute_qa.llm import Completion
+
+
+@pytest.fixture
+def run_file(tmp_path: Path, raw: Path, articles: list[Article]) -> Path:
+    rankings: dict[int, list[tuple[int, float]]] = {
+        4: [(55, 0.4), (39, 0.2), (17, 0.1)],
+        7: [(73, 3), (55, 2), (17, 1)],
+        15: [(17, 3), (24, 2), (39, 1.5)],
+        19: [(17, 0.5), (55, 0.45), (39, 0.4)],
+        22: [(24, 3), (73, 2.9), (17, 0.4), (39, 0.3)],
+    }
+    rows = [
+        {
+            "query_id": q.id,
+            "question": q.text,
+            "gold_ids": q.gold_ids,
+            "hits": [{"article_id": i, "score": s} for i, s in rankings[q.id]],
+        }
+        for q in load_queries(raw / "queries.json")
+        if q.id in rankings
+    ]
+    assert [r["query_id"] for r in rows] == [19, 15, 4, 7, 22]
+    config = {"retriever": "fixture", "corpus_size": len(articles), "corpus_sha256": corpus_hash(articles)}
+    path = tmp_path / "retrieval.json"
+    path.write_text(json.dumps({"config": config, "queries": rows}), encoding="utf-8")
+    return path
+
+
+def reply(answer: str, quotes: list[tuple[int, str]], missing: str = "") -> str:
+    return json.dumps(
+        {
+            "can_answer": not missing,
+            "answer": answer,
+            "missing": [missing] if missing else [],
+            "citations": [{"ref": ref, "quote": quote} for ref, quote in quotes],
+        }
+    )
+
+
+@pytest.mark.parametrize("mode", ["normal", "no-gold"])
+def test_answer_eval(
+    mode: str,
+    run_file: Path,
+    raw: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    wage = (1, "工资应当按月支付。")
+    wrong = (2, "法条中找不到这句话。")
+    client = FakeChatClient(
+        {
+            "离职后如何追讨工资？": Completion(
+                reply("见[1][2]。", [wage, (2, "遗产由继承人继承"), wrong]), 20, 7, 2, False
+            ),
+            "押金什么时候退？": Completion(reply("见[1]。", [wage]), 40, 9, 20, True),
+            "由谁清理遗产？": Completion(
+                reply("见[9]。", [(1, "遗产管理人应当清理遗产"), (9, "不存在的引用")]), 10, 4, 1, False
+            ),
+            "遗产归谁？\n谁来管理？": Completion(reply("还需了解遗嘱情况。", [], "是否有遗嘱"), 30, 5, 3, False),
+        }
+    )
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    answer_eval.main(
+        ["--run", str(run_file), "--mode", mode, "--top", "2", "--min-score", "0.5", "--data-dir", str(raw)]
+    )
+    (path,) = (tmp_path / "runs").glob(f"*Z-answer-{mode}-retrieval.json")
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and path.name in lines[0]
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["config"] == {
+        "mode": mode,
+        "model": "test-chat",
+        "top": 2,
+        "min_score": 0.5,
+        "limit": None,
+        "workers": 3,
+        "source_run": run_file.name,
+        "source_config": json.loads(run_file.read_text())["config"],
+    }
+    rows = result["queries"]
+    assert [r["query_id"] for r in rows] == [4, 7, 15, 19, 22]
+    assert all(r["mode"] == mode for r in rows) and rows[-1]["question"] == "遗产归谁？\n谁来管理？"
+    assert rows[0]["reason"] == "low_score" and "借款要按期还吗？" not in client.calls
+    assert rows[3] == {
+        "query_id": 19,
+        "question": "押金什么时候退？",
+        "mode": mode,
+        "candidate_ids": [17, 55],
+        "gold_ids": [39],
+        "answered": True,
+        "reason": None,
+        "answer": "见[1]。",
+        "valid_article_ids": [17],
+        "invalid_citations": 0,
+        "bad_refs": [],
+        "missing": [],
+        "prompt_tokens": 40,
+        "completion_tokens": 9,
+        "seconds": 20,
+        "cached": True,
+    }
+    if mode == "normal":
+        assert rows[2]["valid_article_ids"] == [17, 24] and rows[2]["invalid_citations"] == 1
+        assert rows[-1]["missing"] == ["是否有遗嘱"]
+        assert len(client.calls) == 4
+        assert result["metrics"] == {
+            "num_queries": 5,
+            "answer_rate": 2 / 5,
+            "refusal_reasons": {"bad_ref": 1, "model_refused": 1, "low_score": 1},
+            "valid_citation_rate": 4 / 6,
+            "answered_gold_hit_rate": 1 / 2,
+            "answered_gold_citation_rate": 1 / 3,
+            "mean_prompt_tokens": 20,
+            "mean_completion_tokens": 5,
+            "mean_seconds": 2,
+            "calls": 3,
+            "cache_hits": 1,
+            "answer_rate_with_gold_candidate": 1 / 4,
+        }
+    else:
+        assert all(set(r["candidate_ids"]).isdisjoint(r["gold_ids"]) for r in rows)
+        assert [r["candidate_ids"] for r in rows] == [[39, 17], [55, 17], [24, 39], [17, 55], [17, 39]]
+        assert len(client.calls) == 3 and rows[-1]["question"] not in client.calls
+        assert result["metrics"] == {
+            "num_queries": 5,
+            "answer_rate": 1 / 5,
+            "refusal_reasons": {"bad_ref": 1, "no_valid_citation": 1, "low_score": 2},
+            "valid_citation_rate": 1 / 6,
+            "answered_gold_hit_rate": 0,
+            "answered_gold_citation_rate": 0,
+            "mean_prompt_tokens": 14,
+            "mean_completion_tokens": 4,
+            "mean_seconds": 1.5,
+            "calls": 2,
+            "cache_hits": 1,
+        }
+
+
+def test_optional_threshold_and_limit(
+    run_file: Path, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = FakeChatClient({"押金什么时候退？": Completion("坏 JSON", None, None, 0.4, False)})
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    answer_eval.main(["--run", str(run_file), "--limit", "1", "--data-dir", str(raw)])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    result = json.loads(path.read_text())
+    assert client.calls == ["押金什么时候退？"] and result["metrics"]["refusal_reasons"] == {"format_error": 1}
+    assert result["config"]["min_score"] is None and result["config"]["top"] == 5
+    assert result["metrics"]["mean_prompt_tokens"] is None and result["metrics"]["valid_citation_rate"] is None
+
+
+@pytest.mark.parametrize(("key", "value"), [("corpus_size", 99), ("corpus_sha256", "wrong-hash")])
+def test_corpus_mismatch_stops_before_call(
+    run_file: Path,
+    raw: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: object,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = json.loads(run_file.read_text())
+    source["config"][key] = value
+    run_file.write_text(json.dumps(source))
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: pytest.fail("校验失败后仍然创建了客户端"))
+    with pytest.raises(SystemExit, match="法条库.*不一致"):
+        answer_eval.main(["--run", str(run_file), "--data-dir", str(raw)])
+    assert not (tmp_path / "runs").exists()
+
+
+def test_call_error_is_recorded_and_run_continues(
+    run_file: Path, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    ok = Completion(reply("见[1]。", [(1, "工资应当按月支付。")]), 5, 5, 1, False)
+    client = FakeChatClient({"押金什么时候退？": httpx.ConnectError("断连"), "离职后如何追讨工资？": ok})
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    answer_eval.main(["--run", str(run_file), "--limit", "2", "--data-dir", str(raw)])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    rows = json.loads(path.read_text())["queries"]
+    assert [(r["query_id"], r["reason"]) for r in rows] == [(15, None), (19, "call_error")]

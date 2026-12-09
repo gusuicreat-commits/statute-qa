@@ -1,0 +1,91 @@
+import json
+
+import pytest
+from fakes import FakeChatClient
+
+from statute_qa.answer import Checked, answer_question, build_messages, check, parse_reply
+from statute_qa.data import Article
+from statute_qa.llm import Completion
+
+REPLY = {
+    "can_answer": True,
+    "answer": "工资要按月支付[1]。",
+    "citations": [{"ref": 1, "quote": "工资应当按月支付。"}],
+    "missing": [],
+}
+
+
+def test_prompt_preserves_question_and_source_text(articles: list[Article]) -> None:
+    system, user = build_messages("工资\n如何支付？", articles[:2])
+    assert system["role"] == "system" and all(k in system["content"] for k in REPLY)
+    assert user == {
+        "role": "user",
+        "content": "问题：工资\n如何支付？\n\n法条：\n"
+        "[1] 劳动法工资条款\n工资应当按月支付。\n不得拖欠工资。\n[2] 继承条款\n继承开始后，遗产由继承人继承。",
+    }
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```", "答复如下：{}。以上。"])
+def test_parse_first_complete_object(wrapper: str) -> None:
+    reply = REPLY | {"answer": '须说明 "}" 的含义[1]。'}
+    assert parse_reply(wrapper.format(json.dumps(reply)) + "{}") == reply
+
+
+@pytest.mark.parametrize("text", ["", "还缺事实", '{"answer":', '{"can_answer":true}', "{} " + json.dumps(REPLY)])
+def test_parse_bad_json_or_incomplete_schema(text: str) -> None:
+    assert parse_reply(text) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("can_answer", 1),
+        ("answer", None),
+        ("citations", {}),
+        ("citations", ["引用"]),
+        ("citations", [{"ref": True, "quote": "原文"}]),
+        ("citations", [{"ref": 1}]),
+        ("citations", [{"ref": 1, "quote": 42}]),
+        ("missing", "合同"),
+        ("missing", [False]),
+    ],
+)
+def test_parse_rejects_wrong_field_types(key: str, value: object) -> None:
+    assert parse_reply(json.dumps(REPLY | {key: value})) is None
+
+
+def test_valid_quote_across_whitespace(articles: list[Article]) -> None:
+    reply = REPLY | {"citations": [{"ref": 1, "quote": "按月\t支付。 不得拖欠\n工资。"}]}
+    assert check(reply, articles) == Checked(True, None, str(REPLY["answer"]), (1,), 0, (), ())
+
+
+@pytest.mark.parametrize(
+    "citations", [[], [{"ref": 1, "quote": "工  资\t应当按"}], [{"ref": 2, "quote": "工资应当按月支付。"}]]
+)
+def test_no_valid_quote_refuses(articles: list[Article], citations: list[dict[str, object]]) -> None:
+    checked = check(REPLY | {"citations": citations}, articles)
+    assert not checked.answered and checked.reason == "no_valid_citation"
+    assert checked.valid_refs == () and checked.invalid_citations == len(citations)
+
+
+def test_out_of_range_in_answer_and_in_citations(articles: list[Article]) -> None:
+    for answer, ref, bad, invalid in [("见[0]、[8]。", 1, (0, 8), 0), ("见[1]。", -1, (-1,), 1)]:
+        citations = [{"ref": 1, "quote": "工资应当按月支付。"}, {"ref": ref, "quote": "不得拖欠工资"}]
+        checked = check(REPLY | {"answer": answer, "citations": citations}, articles)
+        assert not checked.answered and checked.reason == "bad_ref"
+        assert checked.bad_refs == bad and checked.invalid_citations == invalid
+        assert checked.valid_refs == ((1,) if invalid else (1, 1))
+
+
+def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Article]) -> None:
+    missing = ["是否签了书面合同"]
+    text = json.dumps(
+        REPLY | {"can_answer": False, "answer": "还需要知道是否签了书面合同。", "citations": [], "missing": missing}
+    )
+    client = FakeChatClient({"合同？": Completion(text, 1, 2, 0.5, False), "工资？": Completion("??", 3, 4, 1, False)})
+    checked, completion = answer_question(client, "合同？", articles)
+    assert checked == Checked(False, "model_refused", "还需要知道是否签了书面合同。", (), 0, (), tuple(missing))
+    assert completion == client.replies["合同？"]
+    checked, _ = answer_question(client, "工资？", articles)
+    assert checked == Checked(False, "format_error", "", (), 0, (), ())
+    assert client.calls == ["合同？", "工资？"]

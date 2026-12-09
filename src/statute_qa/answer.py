@@ -1,0 +1,92 @@
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from .data import Article
+from .llm import ChatClient, Completion
+
+
+def build_messages(question: str, articles: list[Article]) -> list[dict[str, str]]:
+    system = (
+        "你是帮普通人看法条的助手。只能依据下面给出的法条回答，不能使用自己记得的法律知识，不能编造条文。"
+        "用不懂法律的人也能看懂的话作答，每个结论后用[编号]标出依据，在 citations 中逐字摘录对应法条的原文。"
+        "事实或法条不足以回答时，将 can_answer 设为 false，在回答和 missing 中列出还需要知道的事实"
+        "（例如是否签了书面合同），或说明库里缺少哪方面的法条。只输出一个 JSON 对象，格式示例：\n"
+        '{"can_answer": true, "answer": "……[1]。", "citations": [{"ref": 1, "quote": "从第 1 条原文里逐字摘的一句话"}],'
+        ' "missing": []}'
+    )
+    sources = "\n".join(f"[{n}] {a.name}\n{a.content}" for n, a in enumerate(articles, 1))
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"问题：{question}\n\n法条：\n{sources}"},
+    ]
+
+
+def parse_reply(text: str) -> dict[str, Any] | None:
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r"\{", text):
+        try:
+            obj, _ = decoder.raw_decode(text, start.start())
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or not isinstance(obj.get("can_answer"), bool):
+            return None
+        if not isinstance(obj.get("answer"), str) or not isinstance(obj.get("citations"), list):
+            return None
+        if not all(
+            isinstance(c, dict) and type(c.get("ref")) is int and isinstance(c.get("quote"), str)
+            for c in obj["citations"]
+        ):
+            return None
+        if not isinstance(obj.get("missing"), list) or not all(isinstance(s, str) for s in obj["missing"]):
+            return None
+        return obj
+    return None
+
+
+@dataclass(frozen=True)
+class Checked:
+    answered: bool
+    reason: str | None
+    answer: str
+    valid_refs: tuple[int, ...]
+    invalid_citations: int
+    bad_refs: tuple[int, ...]
+    missing: tuple[str, ...]
+
+
+def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
+    if reply is None:
+        return Checked(False, "format_error", "", (), 0, (), ())
+    refs = [int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])]
+    contents = ["".join(a.content.split()) for a in articles]
+    valid = []
+    for citation in reply["citations"]:
+        ref = citation["ref"]
+        refs.append(ref)
+        quote = "".join(citation["quote"].split())
+        if 1 <= ref <= len(articles) and len(quote) >= 6 and quote in contents[ref - 1]:
+            valid.append(ref)
+    bad = tuple(sorted({n for n in refs if not 1 <= n <= len(articles)}))
+    reason = None
+    if bad:
+        reason = "bad_ref"
+    elif not reply["can_answer"]:
+        reason = "model_refused"
+    elif not valid:
+        reason = "no_valid_citation"
+    return Checked(
+        reason is None,
+        reason,
+        reply["answer"],
+        tuple(valid),
+        len(reply["citations"]) - len(valid),
+        bad,
+        tuple(reply["missing"]),
+    )
+
+
+def answer_question(client: ChatClient, question: str, articles: list[Article]) -> tuple[Checked, Completion]:
+    completion = client.complete(build_messages(question, articles))
+    return check(parse_reply(completion.text), articles), completion

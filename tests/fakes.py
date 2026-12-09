@@ -1,6 +1,24 @@
 import numpy as np
 from numpy.typing import NDArray
 
+from statute_qa.llm import Completion
+
+
+class FakeChatClient:
+    model = "test-chat"
+
+    def __init__(self, replies: dict[str, Completion | Exception]) -> None:
+        self.replies = replies
+        self.calls: list[str] = []
+
+    def complete(self, messages: list[dict[str, str]]) -> Completion:
+        question = messages[-1]["content"].removeprefix("问题：").partition("\n\n法条：\n")[0]
+        self.calls.append(question)
+        reply = self.replies[question]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
 
 class FakeEmbedder:
     def __init__(self, model_id: str = "test-embedder", query_prompt: str = "Query: ") -> None:
