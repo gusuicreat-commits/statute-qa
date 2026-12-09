@@ -20,7 +20,7 @@ uv run python -m statute_qa.evaluate --retriever rerank --model 0.6b --reranker 
 
 `bm25` 用 jieba 分词做关键词检索，`dense` 用 Qwen3-Embedding 做向量检索。`hybrid` 取两路各自的前 50 名，用 RRF 合并。两路权重默认都是 1。仅 `hybrid` 支持 `--bm25-weight`，取值须为有限正数。例如设为 0.3 时，BM25 一路的贡献乘以 0.3，向量权重仍为 1。
 
-`rerank` 取 BM25 和向量检索各自前 50 条法条的并集，每题最多 100 条候选。Qwen3-Reranker 给每个「问题、法条」对打分，按分数取前 50 条。仅 `rerank` 支持 `--reranker 0.6b|4b`（默认 `0.6b`）和 `--rerank-instruction legal|generic`（默认中文法律说明 `legal`，`generic` 为模型的通用英文说明）。重排分数按题缓存在 `data/cache/`。语料、重排模型版本和重排说明相同时，再次检索只给新增候选打分。
+`rerank` 取 BM25 和向量检索各自前 50 条法条的并集，每题最多 100 条候选。Qwen3-Reranker 给每个「问题、法条」对打分，按分数取前 50 条。仅 `rerank` 支持 `--reranker 0.6b|4b`（默认 `0.6b`）和 `--rerank-instruction legal|generic`（默认中文法律说明 `legal`，`generic` 为模型的通用英文说明）。重排时每题的整组候选按法条 id 排序后一次打分，分数按题缓存在 `data/cache/`；语料、重排模型版本、重排说明和候选集合都相同时直接复用，任何一项变了就整组重算，保证同一题的分数来自同一次计算。
 
 `dense`、`hybrid` 和 `rerank` 的向量检索默认用 0.6B 模型和中文法律任务说明。`--model 4b` 换成 Qwen3-Embedding-4B，`--instruction generic` 换成通用英文说明，`--instruction none` 不加说明。设备由 sentence-transformers 自动选择（NVIDIA 显卡需要装能识别 CUDA 的 PyTorch），精度按模型自带配置，写在结果文件的 `precision` 里。首次运行需要取得向量模型权重并编码全库法条。索引、法条向量和问题向量保存在 `data/cache/`，所需向量全部命中缓存时跳过向量模型权重加载。`--gpu-memory 5.5` 给每个模型分配最多 5.5 GiB 显存用于放置模型层，其余层放在内存里。重排时这个参数同时传给向量模型和重排模型。`--limit 5` 只取集合的前 5 道题，检索范围仍是整个语料库。
 

@@ -1,12 +1,10 @@
-import json
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder, FakeScorer
 
-from statute_qa.data import Article, corpus_hash
+from statute_qa.data import Article
 from statute_qa.retrieve.base import Hit
 from statute_qa.retrieve.bm25 import BM25Retriever
 from statute_qa.retrieve.dense import DenseRetriever
@@ -82,7 +80,7 @@ def test_rrf_rejects_bad_weights(weights: list[float]) -> None:
         HybridRetriever([FixedRanking([]), FixedRanking([])], weights=weights)
 
 
-def test_rerank_candidates_and_partial_cache(articles: list[Article], tmp_path: Path) -> None:
+def test_rerank_candidates_and_cache(articles: list[Article], tmp_path: Path) -> None:
     left, right = FixedRanking([73, 17, 39]), FixedRanking([17, 24, 55])
     scorer = FakeScorer()
     texts = {a.id: f"{a.name} {a.content}" for a in articles}
@@ -90,7 +88,7 @@ def test_rerank_candidates_and_partial_cache(articles: list[Article], tmp_path: 
     rerank = RerankRetriever([left, right], scorer, articles, tmp_path, depth=2)
     assert rerank.search_batch([query], 2) == [[Hit(24, 1), Hit(73, 1)]]
     assert left.depths == right.depths == [2]
-    assert scorer.calls == [(query, [texts[73], texts[17], texts[24]])]
+    assert scorer.calls == [(query, [texts[17], texts[24], texts[73]])]
     assert rerank.candidate_counts == [3]
 
     cached = FakeScorer()
@@ -99,11 +97,7 @@ def test_rerank_candidates_and_partial_cache(articles: list[Article], tmp_path: 
     assert not cached.calls
     left.ids = [39, 17]
     assert rerank.search_batch([query], 5) == [[Hit(24, 1), Hit(17, 0), Hit(39, 0)]]
-    assert cached.calls == [(query, [texts[39]])]
-    model_dir = "rerank-" + sha256(cached.model_id.encode()).hexdigest()
-    filename = sha256((cached.instruction + "\n" + query).encode()).hexdigest() + ".json"
-    path = tmp_path / model_dir / corpus_hash(articles) / filename
-    assert json.loads(path.read_text()) == {"73": 1.0, "17": 0.0, "24": 1.0, "39": 0.0}
+    assert cached.calls == [(query, [texts[17], texts[24], texts[39]])]
 
 
 @pytest.mark.parametrize("change", ["model", "instruction", "corpus", "query"])
@@ -122,21 +116,6 @@ def test_rerank_cache_invalidation(change: str, articles: list[Article], tmp_pat
         query = "借款"
     RerankRetriever([stage], scorer, articles, tmp_path).search_batch([query], 1)
     assert scorer.calls == [(query, [f"{articles[0].name} {articles[0].content}"])]
-
-
-def test_rerank_keeps_scores_published_during_inference(articles: list[Article], tmp_path: Path) -> None:
-    other = RerankRetriever([FixedRanking([39])], FakeScorer(), articles, tmp_path)
-
-    class InterleavedScorer(FakeScorer):
-        def score(self, query: str, documents: list[str]) -> list[float]:
-            other.search_batch([query], 1)
-            return super().score(query, documents)
-
-    RerankRetriever([FixedRanking([17])], InterleavedScorer(), articles, tmp_path).search_batch(["工资"], 1)
-    cached = FakeScorer()
-    both = RerankRetriever([FixedRanking([17, 39])], cached, articles, tmp_path)
-    assert both.search_batch(["工资"], 2) == [[Hit(17, 1), Hit(39, 0)]]
-    assert not cached.calls
 
 
 def test_bm25_drops_zero_score_hits(articles: list[Article], tmp_path: Path) -> None:

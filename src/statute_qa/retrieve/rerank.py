@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -65,27 +63,6 @@ class LocalQwenReranker:
         return [float(score) for score in scores]
 
 
-@contextmanager
-def _cache_lock(directory: Path) -> Iterator[None]:
-    # 只在读写 JSON 时持锁，推理可并行。关闭文件时系统释放锁。
-    with (directory / ".write.lock").open("a+b") as lock:
-        if sys.platform == "win32":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def _read_scores(path: Path) -> dict[str, float]:
-    scores: dict[str, float] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return scores
-
-
 class RerankRetriever:
     name = "rerank"
 
@@ -109,20 +86,19 @@ class RerankRetriever:
         self.candidate_counts: list[int] = []
 
     def _rank(self, query: str, candidates: list[int], k: int) -> list[Hit]:
-        key = sha256((self.scorer.instruction + "\n" + query).encode()).hexdigest()
-        path = self.cache / f"{key}.json"
-        with _cache_lock(self.cache):
-            scores = _read_scores(path)
-        missing = [i for i in candidates if str(i) not in scores]
-        if missing:
-            new_scores = self.scorer.score(query, [self.texts[i] for i in missing])
-            with _cache_lock(self.cache), TemporaryDirectory(dir=self.cache) as tmp:
-                scores = _read_scores(path)
-                scores.update((str(i), s) for i, s in zip(missing, new_scores, strict=True))
+        # 整组候选按 id 排序后一次打分、整组缓存：批次组成固定，分数不会混用不同批次算出的结果。
+        ids = sorted(candidates)
+        key_text = "\n".join([self.scorer.instruction, query, ",".join(map(str, ids))])
+        path = self.cache / f"{sha256(key_text.encode()).hexdigest()}.json"
+        if path.exists():
+            scores: list[float] = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            scores = self.scorer.score(query, [self.texts[i] for i in ids])
+            with TemporaryDirectory(dir=self.cache) as tmp:
                 staged = Path(tmp) / path.name
                 staged.write_text(json.dumps(scores, allow_nan=False), encoding="utf-8")
                 staged.replace(path)
-        ranked = sorted((Hit(i, scores[str(i)]) for i in candidates), key=lambda hit: (-hit.score, hit.article_id))
+        ranked = sorted((Hit(i, s) for i, s in zip(ids, scores, strict=True)), key=lambda h: (-h.score, h.article_id))
         return ranked[: max(0, k)]
 
     def search_batch(self, queries: list[str], k: int) -> list[list[Hit]]:
