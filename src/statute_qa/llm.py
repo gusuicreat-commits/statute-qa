@@ -58,14 +58,28 @@ class HttpChatClient:
                     if attempt:
                         raise
                     continue
-                if not response.is_server_error or attempt:
-                    response.raise_for_status()
-                    break
-        return _parse_completion(response.json(), perf_counter() - start)
+                if response.is_server_error and not attempt:
+                    continue
+                response.raise_for_status()
+                try:
+                    return _parse_completion(response.json(), perf_counter() - start)
+                except UpstreamFailure:
+                    # 中转站把上游 502 包成 200 的普通回复返回，按 5xx 同样重试一次。
+                    if attempt:
+                        raise
+        raise AssertionError("unreachable")
 
 
 class BadResponse(ValueError):
     """接口返回 200 但内容不可用。"""
+
+
+class UpstreamFailure(BadResponse):
+    """中转站返回 200，但正文是“上游暂时不可用”的错误说明。"""
+
+
+# 实测（2026-12-09）：中转站在上游 502 时返回 200，正文以这行开头并带 UpstreamResponseCode。
+_UPSTREAM_MARKERS = ("AI provider temporarily unavailable", "UpstreamResponseCode:")
 
 
 def _token(usage: dict[str, Any], key: str) -> int | None:
@@ -86,6 +100,8 @@ def _parse_completion(data: Any, seconds: float) -> Completion:
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):
         raise BadResponse("接口返回缺少文本内容")
+    if any(marker in content for marker in _UPSTREAM_MARKERS):
+        raise UpstreamFailure("中转站报告上游暂时不可用")
     usage = data.get("usage") or {}
     if not isinstance(usage, dict):
         raise BadResponse("接口返回的 usage 格式不对")

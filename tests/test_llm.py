@@ -142,3 +142,26 @@ def test_env_file_and_process_precedence(tmp_path: Path, monkeypatch: pytest.Mon
     client = client_from_env()
     assert client.model == "process-model" and client.cache == Path("data/cache/llm")
     assert os.environ["LLM_API_KEY"] == "test=key"
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_relay_upstream_failure_text_is_retried_once_and_never_cached(failures: int, tmp_path: Path) -> None:
+    calls = []
+    failure = "AI provider temporarily unavailable\n----\nUpstreamResponseCode: 502\nModel: fake"
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        text = failure if len(calls) <= failures else "好的回复"
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 1}})
+
+    client = CachedChatClient(
+        HttpChatClient("https://t.invalid", "k", "fake", transport=httpx.MockTransport(handle)), tmp_path
+    )
+    if failures == 1:
+        assert client.complete(MESSAGES).text == "好的回复"
+        assert len(list((tmp_path / "llm").glob("*.json"))) == 1
+    else:
+        with pytest.raises(BadResponse, match="上游"):
+            client.complete(MESSAGES)
+        assert not list((tmp_path / "llm").glob("*.json"))
+    assert len(calls) == 2
