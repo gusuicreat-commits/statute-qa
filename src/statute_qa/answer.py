@@ -60,6 +60,29 @@ class Checked:
     answer_refs: tuple[int, ...] = ()
 
 
+MIN_QUOTE_CHARS = 6
+
+
+def _quoted_from(quote: str, content: str) -> bool:
+    """摘录去空白后能在正文里逐字找到。原文自带省略号时整段照抄也算，所以先按整段找。
+    找不到再按省略号切段：每一段都要至少 MIN_QUOTE_CHARS 个字、逐字出现，并且按原文
+    先后顺序出现；首尾的省略号只表示截取，切出的空段不算。"""
+    trimmed = re.sub(r"^(?:…+|\.{3,})|(?:…+|\.{3,})$", "", quote)
+    for whole in (quote, trimmed):
+        if len(whole) >= MIN_QUOTE_CHARS and whole in content:
+            return True
+    parts = [p for p in re.split(r"…+|\.{3,}", quote) if p]
+    if not parts or any(len(p) < MIN_QUOTE_CHARS for p in parts):
+        return False
+    start = 0
+    for part in parts:
+        found = content.find(part, start)
+        if found < 0:
+            return False
+        start = found + len(part)
+    return True
+
+
 def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
     if reply is None:
         return Checked(False, "format_error", "", (), 0, (), ())
@@ -71,7 +94,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
         ref = citation["ref"]
         refs.append(ref)
         quote = "".join(citation["quote"].split())
-        ok = 1 <= ref <= len(articles) and len(quote) >= 6 and quote in contents[ref - 1]
+        ok = 1 <= ref <= len(articles) and _quoted_from(quote, contents[ref - 1])
         verdicts.append((ref, citation["quote"], ok))
         if ok:
             valid.append(ref)
