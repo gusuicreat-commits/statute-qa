@@ -93,6 +93,8 @@ class AgentResult:
     article_ids_by_ref: dict[int, int] = field(default_factory=dict)
     citation_article_ids: list[int] = field(default_factory=list)
     failed_seconds: float | None = None
+    # 失败那一轮接口报告的用量；连接或 HTTP 错误拿不到用量时为 None。
+    failed_usage: tuple[int | None, int | None, int | None, int | None] | None = None
 
 
 def _run_tool(call: ToolCall, tools: AgentTools, excluded_ids: frozenset[int], result: AgentResult) -> object:
@@ -161,9 +163,10 @@ def answer_question(
         start = perf_counter()
         try:
             completion = client.complete(messages, tools=_TOOLS, reasoning_effort=reasoning_effort)
-        except (httpx.HTTPError, BadResponse):
+        except (httpx.HTTPError, BadResponse) as exc:
             result.checked = Checked(False, "call_error", "", (), 0, (), ())
             result.failed_seconds = perf_counter() - start
+            result.failed_usage = exc.usage if isinstance(exc, BadResponse) else None
             break
         result.completions.append(completion)
         if not completion.tool_calls:

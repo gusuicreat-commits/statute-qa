@@ -125,7 +125,7 @@ def test_agent_eval(
     assert metrics["mean_read_gold_recall"] == (0.5 if mode == "normal" else 0)
     assert metrics["mean_tool_calls"] == 4 / 3 and metrics["mean_turns"] == 2 and metrics["turn_limit_count"] == 1
     assert metrics["mean_prompt_tokens"] == 450 / 3 and metrics["mean_completion_tokens"] == 160 / 3
-    assert metrics["mean_cached_prompt_tokens"] == 80 and metrics["mean_reasoning_tokens"] == 70
+    assert metrics["mean_cached_prompt_tokens"] == 150 and metrics["mean_reasoning_tokens"] == 70
     assert metrics["mean_cost"] == pytest.approx(1380e-6 / 3) and metrics["p95_cost"] == pytest.approx(930e-6)
     assert metrics["mean_seconds"] == 10 / 3 and metrics["p95_seconds"] == 6
     assert metrics["calls"] == 2 and metrics["cache_hits"] == 1 and metrics["unknown_token_calls"] == 0
@@ -154,3 +154,11 @@ def test_agent_config_reports_missing_env_keys(monkeypatch: pytest.MonkeyPatch) 
 def test_p95_uses_nearest_rank() -> None:
     assert agent_eval._p95([float(i) for i in range(20, 0, -1)]) == 19
     assert agent_eval._p95([]) is None
+
+
+def test_cost_counts_failed_round_and_unknown_usage() -> None:
+    args = agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "10", "--price-cached", "0.1"])
+    ok = (100, 20, 50, None)
+    # 逐轮相加：(50×2 + 50×0.1 + 20×10) + 失败轮 (120×2 + 240×10)
+    assert agent_eval._cost([ok, (120, 240, None, None)], args=args) == pytest.approx((305 + 2640) / 1e6)
+    assert agent_eval._cost([ok, (None, None, None, None)], args=args) is None

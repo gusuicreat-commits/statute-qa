@@ -43,13 +43,20 @@ def _total_tokens(values: list[int | None], *, require_all: bool = False) -> int
     return sum(known) if known and (not require_all or len(known) == len(values)) else None
 
 
-def _cost(prompt: int | None, completion: int | None, cached: int | None, *, args: argparse.Namespace) -> float | None:
+_Usage = tuple[int | None, int | None, int | None, int | None]
+
+
+def _cost(usages: list[_Usage], *, args: argparse.Namespace) -> float | None:
+    """逐轮算钱再相加；任何一轮输入或输出用量未知，整题花费记为未知。没报告缓存输入的轮按 0 算。"""
     if not (args.price_in or args.price_out or args.price_cached):
         return 0.0
-    if prompt is None or completion is None:
-        return None
-    cached = cached or 0
-    return float(((prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out) / 1e6)
+    total = 0.0
+    for prompt, completion, cached, _ in usages:
+        if prompt is None or completion is None:
+            return None
+        cached = cached or 0
+        total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
+    return total / 1e6
 
 
 def _evaluate_query(
@@ -67,10 +74,17 @@ def _evaluate_query(
     checked = result.checked
     ids = result.article_ids_by_ref
     rounds = result.completions
-    prompt = _total_tokens([c.prompt_tokens for c in rounds], require_all=True)
-    completion = _total_tokens([c.completion_tokens for c in rounds], require_all=True)
-    cached = _total_tokens([c.cached_prompt_tokens for c in rounds])
     failed = result.failed_seconds is not None
+    usages: list[_Usage] = [
+        (c.prompt_tokens, c.completion_tokens, c.cached_prompt_tokens, c.reasoning_tokens) for c in rounds
+    ]
+    if failed:
+        # 失败轮上游也可能计费：有报告的用量就算进去，没有就让整题用量和花费记为未知。
+        usages.append(result.failed_usage or (None, None, None, None))
+    # 各类用量只有每一轮都报告了才算整题总数，否则记为未知，不拿部分轮次冒充整题。
+    prompt = _total_tokens([u[0] for u in usages], require_all=True)
+    completion = _total_tokens([u[1] for u in usages], require_all=True)
+    cached = _total_tokens([u[2] for u in usages], require_all=True)
     return _Record(
         query_id=query["query_id"],
         question=query["question"],
@@ -97,8 +111,8 @@ def _evaluate_query(
         tool_calls=sum(len(c.tool_calls or ()) for c in rounds),
         turns=len(rounds) + failed,
         cached_prompt_tokens=cached,
-        reasoning_tokens=_total_tokens([c.reasoning_tokens for c in rounds]),
-        cost=_cost(prompt, completion, cached, args=args),
+        reasoning_tokens=_total_tokens([u[3] for u in usages], require_all=True),
+        cost=_cost(usages, args=args),
     )
 
 

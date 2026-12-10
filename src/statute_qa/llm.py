@@ -94,7 +94,10 @@ class HttpChatClient:
 
 
 class BadResponse(ValueError):
-    """接口返回 200 但内容不可用。"""
+    """接口返回 200 但内容不可用。usage 是接口仍然报告了的用量（输入、输出、缓存输入、推理），
+    多轮调用时用来把失败这一轮也算进花费；拿不到就是 None。"""
+
+    usage: tuple[int | None, int | None, int | None, int | None] | None = None
 
 
 # 实测（2026-12-09）：中转站在上游 502 时返回 200，正文以这行开头并带 UpstreamResponseCode。
@@ -134,7 +137,31 @@ def _parse_tool_calls(raw: Any) -> tuple[ToolCall, ...] | None:
     return tuple(calls) if calls else None
 
 
+def _reported_usage(data: Any) -> tuple[int | None, int | None, int | None, int | None] | None:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    try:
+        return (
+            _token(usage, "prompt_tokens"),
+            _token(usage, "completion_tokens"),
+            _token_detail(usage, "prompt_tokens_details", "cached_tokens"),
+            _token_detail(usage, "completion_tokens_details", "reasoning_tokens"),
+        )
+    except BadResponse:
+        return None
+
+
 def _parse_completion(data: Any, seconds: float) -> Completion:
+    try:
+        return _parse_checked(data, seconds)
+    except BadResponse as exc:
+        # 回复不可用（例如被截断）时上游照样计费，把接口报告的用量带出去。
+        exc.usage = _reported_usage(data)
+        raise
+
+
+def _parse_checked(data: Any, seconds: float) -> Completion:
     # 写缓存前先核对结构：中转站偶尔返回 200 但内容残缺，这种回复按调用失败处理。
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):

@@ -235,3 +235,18 @@ def test_relay_upstream_failure_text_is_not_resent_or_cached(tmp_path: Path) -> 
     with pytest.raises(BadResponse, match="上游"):
         client.complete(MESSAGES)
     assert len(calls) == 1 and not list((tmp_path / "llm").glob("*.json"))
+
+
+def test_bad_response_carries_reported_usage() -> None:
+    from statute_qa.llm import _parse_completion
+
+    data = {
+        "choices": [{"finish_reason": "length", "message": {"content": "半截"}}],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 7, "completion_tokens_details": {"reasoning_tokens": 5}},
+    }
+    with pytest.raises(BadResponse) as caught:
+        _parse_completion(data, 0.1)
+    assert caught.value.usage == (9, 7, None, 5)
+    with pytest.raises(BadResponse) as caught:
+        _parse_completion({"choices": []}, 0.1)
+    assert caught.value.usage is None
