@@ -169,6 +169,10 @@ def answer_question(
             result.checked = Checked(False, "call_error", "", (), 0, (), ())
             result.failed_seconds = perf_counter() - start
             result.failed_usage = exc.usage if isinstance(exc, BadResponse) else None
+            if result.failed_usage is not None:
+                # 接口报告了这一轮的用量，说明请求（连同上一轮读到的法条）已经送到模型手里。
+                result.read_ids.extend(result.unsent_read_ids)
+                result.unsent_read_ids.clear()
             break
         result.completions.append(completion)
         result.read_ids.extend(result.unsent_read_ids)

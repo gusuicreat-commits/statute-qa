@@ -123,6 +123,7 @@ def test_agent_eval(
         else {"model_refused": 1, "turn_limit": 1, "bad_ref": 1}
     )
     assert metrics["mean_read_gold_recall"] == (0.5 if mode == "normal" else 0)
+    assert metrics["answered_with_unread_citation"] == 0
     assert metrics["mean_tool_calls"] == 4 / 3 and metrics["mean_turns"] == 2 and metrics["turn_limit_count"] == 1
     assert metrics["mean_prompt_tokens"] == 450 / 3 and metrics["mean_completion_tokens"] == 160 / 3
     assert metrics["mean_cached_prompt_tokens"] == 150 and metrics["mean_reasoning_tokens"] == 70
@@ -167,3 +168,11 @@ def test_cost_counts_failed_round_and_unknown_usage() -> None:
 def test_cost_rejects_cached_above_prompt() -> None:
     args = agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "4", "--price-cached", "1"])
     assert agent_eval._cost([(100, 2, 300, None)], args=args) is None
+
+
+def test_prices_all_or_none(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "4"])
+    assert "要么都给" in capsys.readouterr().err
+    args = agent_eval._parse_args(["--run", "x"])
+    assert agent_eval._cost([(100, 2, None, None)], args=args) is None

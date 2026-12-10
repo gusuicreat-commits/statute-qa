@@ -48,8 +48,8 @@ _Usage = tuple[int | None, int | None, int | None, int | None]
 
 def _cost(usages: list[_Usage], *, args: argparse.Namespace) -> float | None:
     """逐轮算钱再相加；任何一轮输入或输出用量未知，整题花费记为未知。没报告缓存输入的轮按 0 算。"""
-    if not (args.price_in or args.price_out or args.price_cached):
-        return 0.0
+    if args.price_in is None:
+        return None
     total = 0.0
     for prompt, completion, cached, _ in usages:
         cached = cached or 0
@@ -129,6 +129,10 @@ def _summarize(rows: list[_Record]) -> dict[str, object]:
     seconds = [row.seconds for row in rows]
     return _answer_metrics(rows) | {
         "mean_read_gold_recall": _ratio(sum(recall), len(recall)),
+        # 作答题里，正文引用的法条有没读过的（模型凭记忆给了编号和原文）。核对照样按库里原文做，单列便于解读。
+        "answered_with_unread_citation": sum(
+            row.answered and not set(row.answer_article_ids) <= set(row.read_ids) for row in rows
+        ),
         "mean_tool_calls": _ratio(sum(row.tool_calls for row in rows), len(rows)),
         "mean_turns": _ratio(sum(row.turns for row in rows), len(rows)),
         "turn_limit_count": sum(row.reason == "turn_limit" for row in rows),
@@ -154,13 +158,17 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--max-turns", type=int, default=30)
     parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
-    parser.add_argument("--price-in", type=float, default=0.0)
-    parser.add_argument("--price-out", type=float, default=0.0)
-    parser.add_argument("--price-cached", type=float, default=0.0)
+    parser.add_argument("--price-in", type=float)
+    parser.add_argument("--price-out", type=float)
+    parser.add_argument("--price-cached", type=float)
     args = parser.parse_args(argv)
     if args.workers <= 0 or args.max_turns <= 0 or (args.limit is not None and args.limit <= 0):
         parser.error("--workers、--max-turns 和 --limit 必须大于 0")
-    if not all(math.isfinite(p) and p >= 0 for p in (args.price_in, args.price_out, args.price_cached)):
+    prices = (args.price_in, args.price_out, args.price_cached)
+    if any(p is not None for p in prices) and any(p is None for p in prices):
+        # 只给一部分单价时，缺的那类会被当成免费，花费算少；要算钱就三个都给。
+        parser.error("--price-in、--price-out 和 --price-cached 要么都给，要么都不给")
+    if not all(p is None or (math.isfinite(p) and p >= 0) for p in prices):
         parser.error("--price-in、--price-out 和 --price-cached 必须是有限的非负数")
     return args
 

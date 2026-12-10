@@ -160,3 +160,11 @@ def test_reads_count_only_after_sent_to_model(tools: AgentTools) -> None:
     read = Completion("", 10, 2, 1, False, (ToolCall("a", "read", '{"ids":[17]}'),))
     result = answer_question(FakeAgentClient({"题": [read]}), "题", tools, max_turns=1)
     assert result.checked.reason == "turn_limit" and result.read_ids == [] and result.unsent_read_ids == [17]
+
+
+def test_reads_count_when_failed_round_reports_usage(tools: AgentTools) -> None:
+    read = Completion("", 10, 2, 1, False, (ToolCall("a", "read", '{"ids":[17]}'),))
+    truncated = BadResponse("回复被截断")
+    truncated.usage = (120, 240, None, None)
+    result = answer_question(FakeAgentClient({"题": [read, truncated]}), "题", tools)
+    assert result.checked.reason == "call_error" and result.read_ids == [17] and result.unsent_read_ids == []

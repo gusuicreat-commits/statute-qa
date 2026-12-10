@@ -120,6 +120,16 @@ def _token_detail(usage: dict[str, Any], details_key: str, key: str) -> int | No
     return _token(details, key)
 
 
+def _cached_tokens(usage: dict[str, Any]) -> int | None:
+    """缓存命中的输入 token。OpenAI 格式放在 prompt_tokens_details.cached_tokens，
+    DeepSeek 等放在顶层 prompt_cache_hit_tokens；两处都报且不一致时按坏回复处理。"""
+    nested = _token_detail(usage, "prompt_tokens_details", "cached_tokens")
+    top = _token(usage, "prompt_cache_hit_tokens")
+    if nested is not None and top is not None and nested != top:
+        raise BadResponse("接口两处报告的缓存输入 token 不一致")
+    return nested if nested is not None else top
+
+
 def _parse_tool_calls(raw: Any) -> tuple[ToolCall, ...] | None:
     if raw is None:
         return None
@@ -145,7 +155,7 @@ def _reported_usage(data: Any) -> tuple[int | None, int | None, int | None, int 
         return (
             _token(usage, "prompt_tokens"),
             _token(usage, "completion_tokens"),
-            _token_detail(usage, "prompt_tokens_details", "cached_tokens"),
+            _cached_tokens(usage),
             _token_detail(usage, "completion_tokens_details", "reasoning_tokens"),
         )
     except BadResponse:
@@ -187,7 +197,7 @@ def _parse_checked(data: Any, seconds: float) -> Completion:
         seconds,
         False,
         calls,
-        _token_detail(usage, "prompt_tokens_details", "cached_tokens"),
+        _cached_tokens(usage),
         _token_detail(usage, "completion_tokens_details", "reasoning_tokens"),
     )
 

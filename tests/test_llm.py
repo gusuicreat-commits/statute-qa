@@ -250,3 +250,17 @@ def test_bad_response_carries_reported_usage() -> None:
     with pytest.raises(BadResponse) as caught:
         _parse_completion({"choices": []}, 0.1)
     assert caught.value.usage is None
+
+
+def test_cached_tokens_read_from_either_format() -> None:
+    from statute_qa.llm import _parse_completion
+
+    def data(usage: object) -> dict[str, object]:
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "好"}}], "usage": usage}
+
+    top = {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 800}
+    assert _parse_completion(data(top), 0.1).cached_prompt_tokens == 800
+    both = top | {"prompt_tokens_details": {"cached_tokens": 800}}
+    assert _parse_completion(data(both), 0.1).cached_prompt_tokens == 800
+    with pytest.raises(BadResponse, match="不一致"):
+        _parse_completion(data(top | {"prompt_tokens_details": {"cached_tokens": 700}}), 0.1)
