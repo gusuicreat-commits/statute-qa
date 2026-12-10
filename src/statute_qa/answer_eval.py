@@ -18,6 +18,7 @@ import httpx
 from .answer import Checked, answer_question
 from .data import Article, corpus_hash, load_corpus
 from .llm import ChatClient, client_from_env, load_env
+from .pricing import add_price_args, check_price_args, cost, p95
 from .repealed import is_repealed, law_name
 
 
@@ -45,6 +46,7 @@ class _AnswerRecord:
 @dataclass
 class _Record(_AnswerRecord):
     candidate_ids: list[int]
+    cost: float | None
 
 
 def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, Article]) -> list[list[dict[str, Any]]]:
@@ -123,6 +125,12 @@ def _evaluate_query(
         completion_tokens=completion.completion_tokens if completion else None,
         seconds=seconds,
         cached=completion.cached if completion else False,
+        cost=cost(
+            [(completion.prompt_tokens, completion.completion_tokens, completion.cached_prompt_tokens, None)]
+            if completion
+            else [],
+            args,
+        ),
     )
 
 
@@ -158,12 +166,18 @@ def _answer_metrics(rows: Sequence[_AnswerRecord]) -> dict[str, object]:
 def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
     called = [r for r in rows if r.reason != "low_score"]
     fresh = [r for r in called if not r.cached]
+    costs = [r.cost for r in called if r.cost is not None]
+    seconds = [r.seconds for r in called]
     metrics = _answer_metrics(rows) | {
         # token 只对拿到回复、且接口报了用量的调用求平均；未知的单独计数。
         "mean_prompt_tokens": _mean_known([r.prompt_tokens for r in called]),
         "mean_completion_tokens": _mean_known([r.completion_tokens for r in called]),
         "unknown_token_calls": sum(r.prompt_tokens is None or r.completion_tokens is None for r in called),
-        "mean_seconds": _ratio(sum(r.seconds for r in fresh), len(fresh)),
+        # 耗时按每题记录的实际请求耗时算，命中缓存的题沿用首次请求的耗时，和对照组同一口径。
+        "mean_seconds": _ratio(sum(seconds), len(seconds)),
+        "p95_seconds": p95(seconds),
+        "mean_cost": _ratio(sum(costs), len(costs)),
+        "p95_cost": p95(costs),
         "calls": len(fresh),
         "cache_hits": sum(r.cached for r in rows),
     }
@@ -182,7 +196,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
+    add_price_args(parser)
     args = parser.parse_args(argv)
+    check_price_args(parser, args)
     if args.top <= 0 or args.workers <= 0 or (args.limit is not None and args.limit <= 0):
         parser.error("--top、--workers 和 --limit 必须大于 0")
     if args.min_score is not None and not math.isfinite(args.min_score):
@@ -217,6 +233,9 @@ def main(argv: list[str] | None = None) -> None:
             "min_score": args.min_score,
             "limit": args.limit,
             "workers": args.workers,
+            "price_in": args.price_in,
+            "price_out": args.price_out,
+            "price_cached": args.price_cached,
             "source_run": args.run.name,
             "source_config": config,
         },

@@ -74,7 +74,10 @@ def test_answer_eval(
     )
     monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
     answer_eval.main(
-        ["--run", str(run_file), "--mode", mode, "--top", "2", "--min-score", "0.5", "--data-dir", str(raw)]
+        [
+            *("--run", str(run_file), "--mode", mode, "--top", "2", "--min-score", "0.5", "--data-dir", str(raw)),
+            *("--price-in", "2", "--price-out", "4", "--price-cached", "1"),
+        ]
     )
     (path,) = (tmp_path / "runs").glob(f"*Z-answer-{mode}-retrieval.json")
     lines = capsys.readouterr().out.splitlines()
@@ -88,6 +91,9 @@ def test_answer_eval(
         "min_score": 0.5,
         "limit": None,
         "workers": 3,
+        "price_in": 2,
+        "price_out": 4,
+        "price_cached": 1,
         "source_run": run_file.name,
         "source_config": json.loads(run_file.read_text())["config"],
     }
@@ -115,6 +121,7 @@ def test_answer_eval(
         "completion_tokens": 9,
         "seconds": 20,
         "cached": True,
+        "cost": pytest.approx((40 * 2 + 9 * 4) / 1e6),
     }
     if mode == "normal":
         assert rows[2]["valid_article_ids"] == [17, 24] and rows[2]["invalid_citations"] == 1
@@ -132,7 +139,11 @@ def test_answer_eval(
             "mean_prompt_tokens": (20 + 40 + 10 + 30) / 4,
             "mean_completion_tokens": (7 + 9 + 4 + 5) / 4,
             "unknown_token_calls": 0,
-            "mean_seconds": 2,
+            # 耗时和花费按发出过调用的 4 题算，缓存命中的题沿用首次耗时（20 秒）。
+            "mean_seconds": (2 + 20 + 1 + 3) / 4,
+            "p95_seconds": 20,
+            "mean_cost": pytest.approx((68 + 116 + 36 + 80) / 4 / 1e6),
+            "p95_cost": pytest.approx(116 / 1e6),
             "calls": 3,
             "cache_hits": 1,
             "answer_rate_with_gold_candidate": 1 / 4,
@@ -153,7 +164,10 @@ def test_answer_eval(
             "mean_prompt_tokens": 70 / 3,
             "mean_completion_tokens": 20 / 3,
             "unknown_token_calls": 0,
-            "mean_seconds": 1.5,
+            "mean_seconds": (2 + 20 + 1) / 3,
+            "p95_seconds": 20,
+            "mean_cost": pytest.approx((68 + 116 + 36) / 3 / 1e6),
+            "p95_cost": pytest.approx(116 / 1e6),
             "calls": 2,
             "cache_hits": 1,
         }

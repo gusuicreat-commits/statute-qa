@@ -1,0 +1,98 @@
+import argparse
+import json
+from dataclasses import asdict, dataclass, fields
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from .answer_eval import _answer_metrics, _AnswerRecord, _ratio
+from .pricing import p95
+
+
+@dataclass
+class _Record(_AnswerRecord):
+    # 这题最后用的是哪一组的回答：固定流程作答就用它，拒答才交给模型自己查。
+    source: str
+    cost: float | None
+
+
+_BASE_FIELDS = [f.name for f in fields(_AnswerRecord)]
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
+def _combine(fixed: dict[str, Any], agent: dict[str, Any] | None) -> _Record:
+    """固定流程作答就用它；拒答（含调用失败）再交给对照组，花费和耗时两段相加。"""
+    if agent is None:
+        used, source, cost, seconds = fixed, "fixed", fixed["cost"], fixed["seconds"]
+    else:
+        both = (fixed["cost"], agent["cost"])
+        cost = None if None in both else both[0] + both[1]
+        used, source, seconds = agent, "agent", fixed["seconds"] + agent["seconds"]
+    row = {name: used[name] for name in _BASE_FIELDS} | {"seconds": seconds}
+    row["cached"] = fixed["cached"] and (agent is None or agent["cached"])
+    return _Record(**row, source=source, cost=cost)
+
+
+def _summarize(rows: list[_Record]) -> dict[str, object]:
+    costs = [r.cost for r in rows if r.cost is not None]
+    seconds = [r.seconds for r in rows]
+    return _answer_metrics(rows) | {
+        "handoff_rate": _ratio(sum(r.source == "agent" for r in rows), len(rows)),
+        "mean_cost": _ratio(sum(costs), len(costs)),
+        "p95_cost": p95(costs),
+        "unknown_cost_queries": len(rows) - len(costs),
+        "mean_seconds": _ratio(sum(seconds), len(seconds)),
+        "p95_seconds": p95(seconds),
+    }
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="分级：固定流程先答，拒答的题交给模型自己查")
+    parser.add_argument("--fixed", type=Path, required=True, help="answer_eval 的输出文件")
+    parser.add_argument("--agent", type=Path, required=True, help="agent_eval 的输出文件")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    fixed, agent = _load(args.fixed), _load(args.agent)
+    fixed_config, agent_config = fixed["config"], agent["config"]
+    if fixed_config["mode"] != agent_config["mode"] or fixed_config["mode"] not in ("normal", "no-gold"):
+        raise SystemExit("两份结果的模式必须相同，且是 normal 或 no-gold")
+    if fixed_config["source_run"] != agent_config["source_run"]:
+        raise SystemExit("两份结果必须来自同一份检索结果（source_run 不同）")
+    if fixed_config["min_score"] is not None:
+        raise SystemExit("固定流程结果用了 --min-score，分级只接受不设门槛的结果")
+    agent_rows = {q["query_id"]: q for q in agent["queries"]}
+    if {q["query_id"] for q in fixed["queries"]} != agent_rows.keys():
+        raise SystemExit("两份结果的题目不一致")
+    rows = [_combine(q, None if q["answered"] else agent_rows[q["query_id"]]) for q in fixed["queries"]]
+    metrics = _summarize(rows)
+    result = {
+        "config": {
+            "mode": fixed_config["mode"],
+            "fixed_run": args.fixed.name,
+            "agent_run": args.agent.name,
+            "fixed_config": fixed_config,
+            "agent_config": agent_config,
+        },
+        "metrics": metrics,
+        "queries": [asdict(r) for r in rows],
+    }
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    path = Path("runs") / f"{stamp}-tier-{fixed_config['mode']}-{Path(fixed_config['source_run']).stem}.json"
+    path.parent.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        staged.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged.replace(path)
+    print(f"{fixed_config['mode']} {json.dumps(metrics, ensure_ascii=False)} {path}")
+
+
+if __name__ == "__main__":
+    main()
