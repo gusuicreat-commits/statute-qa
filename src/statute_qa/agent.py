@@ -93,6 +93,8 @@ class AgentResult:
     article_ids_by_ref: dict[int, int] = field(default_factory=dict)
     citation_article_ids: list[int] = field(default_factory=list)
     failed_seconds: float | None = None
+    # 已经执行、但还没随下一次成功的模型调用送出的 read 结果；送出后才算“读到”。
+    unsent_read_ids: list[int] = field(default_factory=list)
     # 失败那一轮接口报告的用量；连接或 HTTP 错误拿不到用量时为 None。
     failed_usage: tuple[int | None, int | None, int | None, int | None] | None = None
 
@@ -119,7 +121,7 @@ def _run_tool(call: ToolCall, tools: AgentTools, excluded_ids: frozenset[int], r
         if len(ids) > 5:
             return {"error": "read 一次最多读取 5 条法条"}
         reads = tools.read(ids, excluded_ids=excluded_ids)
-        result.read_ids.extend(i for i, row in zip(ids, reads, strict=True) if "content" in row)
+        result.unsent_read_ids.extend(i for i, row in zip(ids, reads, strict=True) if "content" in row)
         return reads
     return {"error": f"未知工具 {call.name}"}
 
@@ -169,6 +171,8 @@ def answer_question(
             result.failed_usage = exc.usage if isinstance(exc, BadResponse) else None
             break
         result.completions.append(completion)
+        result.read_ids.extend(result.unsent_read_ids)
+        result.unsent_read_ids.clear()
         if not completion.tool_calls:
             result.checked = _check_reply(completion.text, tools, excluded_ids, result)
             break

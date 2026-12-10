@@ -162,3 +162,8 @@ def test_cost_counts_failed_round_and_unknown_usage() -> None:
     # 逐轮相加：(50×2 + 50×0.1 + 20×10) + 失败轮 (120×2 + 240×10)
     assert agent_eval._cost([ok, (120, 240, None, None)], args=args) == pytest.approx((305 + 2640) / 1e6)
     assert agent_eval._cost([ok, (None, None, None, None)], args=args) is None
+
+
+def test_cost_rejects_cached_above_prompt() -> None:
+    args = agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "4", "--price-cached", "1"])
+    assert agent_eval._cost([(100, 2, 300, None)], args=args) is None

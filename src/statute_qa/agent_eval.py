@@ -52,9 +52,10 @@ def _cost(usages: list[_Usage], *, args: argparse.Namespace) -> float | None:
         return 0.0
     total = 0.0
     for prompt, completion, cached, _ in usages:
-        if prompt is None or completion is None:
-            return None
         cached = cached or 0
+        if prompt is None or completion is None or cached > prompt:
+            # 缓存输入超过总输入说明接口报的用量自相矛盾，这题不计价，避免写出负数花费。
+            return None
         total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
     return total / 1e6
 

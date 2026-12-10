@@ -140,7 +140,8 @@ def test_call_error_preserves_previous_rounds(tools: AgentTools, error: Exceptio
     client = FakeAgentClient({"题": [read, error]})
     result = answer_question(client, "题", tools)
     assert result.checked.reason == "call_error" and not result.checked.answered
-    assert result.read_ids == [17] and result.completions == [read]
+    # 第二轮失败，读到的法条没送到模型手里，不算读到。
+    assert result.read_ids == [] and result.unsent_read_ids == [17] and result.completions == [read]
     assert result.failed_seconds is not None and result.failed_seconds >= 0
 
 
@@ -153,3 +154,9 @@ def test_failed_round_keeps_reported_usage(tools: AgentTools) -> None:
     assert result.checked.reason == "call_error" and result.failed_usage == (120, 240, 20, 200)
     client = FakeAgentClient({"题": [read, httpx.HTTPError("502")]})
     assert answer_question(client, "题", tools).failed_usage is None
+
+
+def test_reads_count_only_after_sent_to_model(tools: AgentTools) -> None:
+    read = Completion("", 10, 2, 1, False, (ToolCall("a", "read", '{"ids":[17]}'),))
+    result = answer_question(FakeAgentClient({"题": [read]}), "题", tools, max_turns=1)
+    assert result.checked.reason == "turn_limit" and result.read_ids == [] and result.unsent_read_ids == [17]
