@@ -1,14 +1,21 @@
 import json
 import os
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 
 import httpx
 import pytest
 from fakes import FakeChatClient
 
-from statute_qa.llm import BadResponse, CachedChatClient, Completion, HttpChatClient, client_from_env, load_env
+from statute_qa.llm import (
+    BadResponse,
+    CachedChatClient,
+    Completion,
+    HttpChatClient,
+    ToolCall,
+    client_from_env,
+    load_env,
+)
 
 MESSAGES = [{"role": "user", "content": "问题"}]
 
@@ -85,9 +92,13 @@ def test_cache_key_and_original_usage(tmp_path: Path) -> None:
     inner = FakeChatClient({"问题": original, "新问题": original})
     client = CachedChatClient(inner, tmp_path)
     assert client.complete(MESSAGES) == original
-    request = {"endpoint": inner.endpoint, "model": inner.model, "messages": MESSAGES}
-    key = sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode())
-    assert (tmp_path / "llm" / f"{key.hexdigest()}.json").is_file()
+    # 改动前由原客户端计算的缓存文件名和字段，防止新版本把已有缓存落下。
+    path = tmp_path / "llm" / "f0025933aff92fd4041b849ec7089cacd31f03afe0ea1d90c83445aeabfedec1.json"
+    assert path.is_file()
+    path.write_text(
+        json.dumps({"text": "回答", "prompt_tokens": 27, "completion_tokens": 12, "seconds": 3.5, "cached": False}),
+        encoding="utf-8",
+    )
     fresh_client = CachedChatClient(inner, tmp_path)
     assert fresh_client.complete([{"content": "问题", "role": "user"}]) == replace(original, cached=True)
     assert inner.calls == ["问题"]
@@ -99,6 +110,70 @@ def test_cache_key_and_original_usage(tmp_path: Path) -> None:
     assert inner.calls == ["问题", "新问题", "问题", "问题"]
 
 
+@pytest.mark.parametrize("content", [None, "", " \n"])
+def test_tool_reply_and_usage_are_round_trip_cached(tmp_path: Path, content: str | None) -> None:
+    request_bodies = []
+    tool_call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "search", "arguments": '{"query":"工资"}'},
+    }
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": "问题"},
+        {"role": "assistant", "content": None, "tool_calls": [tool_call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "法条"},
+    ]
+    tools: list[dict[str, object]] = [{"type": "function", "function": {"name": "search"}}]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        request_bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": content, "tool_calls": [tool_call]}, "finish_reason": "tool_calls"}
+                ],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 40,
+                    "prompt_tokens_details": {"cached_tokens": 64},
+                    "completion_tokens_details": {"reasoning_tokens": 30},
+                },
+            },
+        )
+
+    http = HttpChatClient("https://test.invalid", "k", "fake", transport=httpx.MockTransport(handle))
+    client = CachedChatClient(http, tmp_path)
+    result = client.complete(messages, tools=tools, reasoning_effort="high")
+    assert result == Completion(
+        content or "", 100, 40, result.seconds, False, (ToolCall("call_1", "search", '{"query":"工资"}'),), 64, 30
+    )
+    assert request_bodies == [{"model": "fake", "messages": messages, "tools": tools, "reasoning_effort": "high"}]
+    assert CachedChatClient(http, tmp_path).complete(messages, tools=tools, reasoning_effort="high") == replace(
+        result, cached=True
+    )
+    assert client.complete(messages, tools=tools, reasoning_effort="low").cached is False
+    assert client.complete(messages, tools=tools).cached is False
+    assert request_bodies[-1]["temperature"] == 0 and "reasoning_effort" not in request_bodies[-1]
+    assert client.complete(messages, tools=[], reasoning_effort="high").cached is False
+    altered = [*messages[:-1], messages[-1] | {"content": "不同法条"}]
+    assert client.complete(altered, tools=tools, reasoning_effort="high").cached is False
+    assert len(request_bodies) == 5
+
+
+def test_connect_retries_only_once(tmp_path: Path) -> None:
+    attempts = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        raise httpx.ConnectTimeout("连接超时")
+
+    http = HttpChatClient("https://test.invalid", "k", "fake", transport=httpx.MockTransport(handle))
+    with pytest.raises(httpx.ConnectTimeout):
+        CachedChatClient(http, tmp_path).complete(MESSAGES, tools=[], reasoning_effort="high")
+    assert len(attempts) == 2 and not list((tmp_path / "llm").glob("*.json"))
+
+
 def test_http_reply_without_usage() -> None:
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "答"}}]})
@@ -106,6 +181,7 @@ def test_http_reply_without_usage() -> None:
     client = HttpChatClient("https://test.invalid", "fake-token", "fake", transport=transport)
     result = client.complete(MESSAGES)
     assert result.text == "答" and result.prompt_tokens is None and result.completion_tokens is None
+    assert result.cached_prompt_tokens is None and result.reasoning_tokens is None and result.tool_calls is None
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,5 @@
+from collections.abc import Mapping, Sequence
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -12,10 +14,39 @@ class FakeChatClient:
         self.replies = replies
         self.calls: list[str] = []
 
-    def complete(self, messages: list[dict[str, str]]) -> Completion:
-        question = messages[-1]["content"].removeprefix("问题：").partition("\n\n法条：\n")[0]
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        reasoning_effort: str | None = None,
+    ) -> Completion:
+        question = str(messages[-1]["content"]).removeprefix("问题：").partition("\n\n法条：\n")[0]
         self.calls.append(question)
         reply = self.replies[question]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class FakeAgentClient:
+    model = "test-agent"
+    endpoint = "https://fake.example/v1"
+
+    def __init__(self, replies: dict[str, list[Completion | Exception]]) -> None:
+        self.replies = {question: iter(rounds) for question, rounds in replies.items()}
+        self.calls: list[tuple[list[Mapping[str, object]], list[dict[str, object]] | None, str | None]] = []
+
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        reasoning_effort: str | None = None,
+    ) -> Completion:
+        self.calls.append((list(messages), tools, reasoning_effort))
+        question = str(messages[1]["content"]).removeprefix("问题：")
+        reply = next(self.replies[question])
         if isinstance(reply, Exception):
             raise reply
         return reply

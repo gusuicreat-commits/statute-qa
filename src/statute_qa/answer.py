@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -83,22 +84,23 @@ def _quoted_from(quote: str, content: str) -> bool:
     return True
 
 
-def check(reply: dict[str, Any] | None, articles: list[Article]) -> Checked:
+def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, Article]) -> Checked:
     if reply is None:
         return Checked(False, "format_error", "", (), 0, (), ())
     refs = [int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])]
-    contents = ["".join(a.content.split()) for a in articles]
+    sources = dict(enumerate(articles, 1)) if isinstance(articles, list) else articles
+    contents = {ref: "".join(a.content.split()) for ref, a in sources.items() if ref > 0}
     valid = []
     verdicts = []
     for citation in reply["citations"]:
         ref = citation["ref"]
         refs.append(ref)
         quote = "".join(citation["quote"].split())
-        ok = 1 <= ref <= len(articles) and _quoted_from(quote, contents[ref - 1])
+        ok = ref in contents and _quoted_from(quote, contents[ref])
         verdicts.append((ref, citation["quote"], ok))
         if ok:
             valid.append(ref)
-    bad = tuple(sorted({n for n in refs if not 1 <= n <= len(articles)}))
+    bad = tuple(sorted(set(refs) - contents.keys()))
     marked = {int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])}
     reason = None
     if bad:
