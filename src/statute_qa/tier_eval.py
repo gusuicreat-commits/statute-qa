@@ -27,15 +27,18 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _combine(fixed: dict[str, Any], agent: dict[str, Any] | None) -> _Record:
     """固定流程作答就用它；拒答（含调用失败）再交给对照组，花费和耗时两段相加。"""
+    # 早于加价格参数的固定流程结果没有 cost 字段，按花费未知处理。
     if agent is None:
-        used, source, cost, seconds = fixed, "fixed", fixed["cost"], fixed["seconds"]
-    else:
-        both = (fixed["cost"], agent["cost"])
-        cost = None if None in both else both[0] + both[1]
-        used, source, seconds = agent, "agent", fixed["seconds"] + agent["seconds"]
-    row = {name: used[name] for name in _BASE_FIELDS} | {"seconds": seconds}
-    row["cached"] = fixed["cached"] and (agent is None or agent["cached"])
-    return _Record(**row, source=source, cost=cost)
+        row = {name: fixed[name] for name in _BASE_FIELDS}
+        return _Record(**row, source="fixed", cost=fixed.get("cost"))
+    row = {name: agent[name] for name in _BASE_FIELDS}
+    # 转交的题两段都花了：花费、耗时和各类 token 都把两段相加，任一段未知则合计未知。
+    for key in ("cost", "seconds", "prompt_tokens", "completion_tokens"):
+        first, second = fixed.get(key), agent.get(key)
+        row[key] = None if first is None or second is None else first + second
+    cost = row.pop("cost")
+    row["cached"] = fixed["cached"] and agent["cached"]
+    return _Record(**row, source="agent", cost=cost)
 
 
 def _summarize(rows: list[_Record]) -> dict[str, object]:
@@ -64,13 +67,21 @@ def main(argv: list[str] | None = None) -> None:
     fixed_config, agent_config = fixed["config"], agent["config"]
     if fixed_config["mode"] != agent_config["mode"] or fixed_config["mode"] not in ("normal", "no-gold"):
         raise SystemExit("两份结果的模式必须相同，且是 normal 或 no-gold")
-    if fixed_config["source_run"] != agent_config["source_run"]:
-        raise SystemExit("两份结果必须来自同一份检索结果（source_run 不同）")
+    if (fixed_config["source_run"], fixed_config["source_config"]) != (
+        agent_config["source_run"],
+        agent_config["source_config"],
+    ):
+        # 只比文件名不够：不同目录下的同名检索文件会混进来，所以连检索配置（含法条库指纹）一起比。
+        raise SystemExit("两份结果必须来自同一份检索结果（source_run 或 source_config 不同）")
     if fixed_config["min_score"] is not None:
         raise SystemExit("固定流程结果用了 --min-score，分级只接受不设门槛的结果")
     agent_rows = {q["query_id"]: q for q in agent["queries"]}
     if {q["query_id"] for q in fixed["queries"]} != agent_rows.keys():
         raise SystemExit("两份结果的题目不一致")
+    for q in fixed["queries"]:
+        other = agent_rows[q["query_id"]]
+        if (q["question"], q["gold_ids"]) != (other["question"], other["gold_ids"]):
+            raise SystemExit(f"第 {q['query_id']} 题的题干或标准答案在两份结果里不一致")
     rows = [_combine(q, None if q["answered"] else agent_rows[q["query_id"]]) for q in fixed["queries"]]
     metrics = _summarize(rows)
     result = {

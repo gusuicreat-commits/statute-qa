@@ -34,7 +34,8 @@ def row(
 
 
 def write(path: Path, mode: str, rows: list[dict[str, Any]], **config: Any) -> Path:
-    path.write_text(json.dumps({"config": {"mode": mode, "source_run": "r.json", **config}, "queries": rows}))
+    base = {"mode": mode, "source_run": "r.json", "source_config": {"corpus_sha256": "abc"}}
+    path.write_text(json.dumps({"config": base | config, "queries": rows}))
     return path
 
 
@@ -61,6 +62,7 @@ def test_tier_uses_agent_only_when_fixed_refuses(
     # 第 1 题固定流程答了，对照组的回答和花费都不算；第 2 题拒答，交给对照组，花费和耗时两段相加。
     assert [r["source"] for r in rows] == ["fixed", "agent"]
     assert rows[1]["answer_article_ids"] == [1] and rows[1]["seconds"] == 43
+    assert (rows[0]["prompt_tokens"], rows[1]["prompt_tokens"]) == (10, 20)
     assert [r["cost"] for r in rows] == pytest.approx([0.001, 0.051])
     metrics = data["metrics"]
     assert metrics["answer_rate"] == 1 and metrics["answered_gold_hit_rate"] == 1
@@ -71,7 +73,9 @@ def test_tier_uses_agent_only_when_fixed_refuses(
 
 def test_tier_cost_unknown_when_either_side_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    fixed = write(tmp_path / "f.json", "normal", [row(1, False, False, None, 1)], min_score=None)
+    old = row(1, False, False, None, 1)
+    del old["cost"]  # 早于价格参数的固定流程结果没有这个字段
+    fixed = write(tmp_path / "f.json", "normal", [old], min_score=None)
     agent = write(tmp_path / "a.json", "normal", [row(1, True, True, 0.02, 9)])
     tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
     (path,) = (tmp_path / "runs").glob("*.json")
@@ -80,13 +84,16 @@ def test_tier_cost_unknown_when_either_side_unknown(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.parametrize(
-    ("fixed_mode", "agent_mode", "agent_source", "min_score", "agent_ids", "message"),
+    ("fixed_mode", "agent_mode", "agent_source", "source_config", "min_score", "agent_ids", "question", "message"),
     [
-        ("normal", "no-gold", "r.json", None, [1], "模式"),
-        ("unrelated", "unrelated", "r.json", None, [1], "模式"),
-        ("normal", "normal", "other.json", None, [1], "source_run"),
-        ("normal", "normal", "r.json", 0.5, [1], "min-score"),
-        ("normal", "normal", "r.json", None, [2], "题目不一致"),
+        ("normal", "no-gold", "r.json", {"corpus_sha256": "abc"}, None, [1], "题1", "模式"),
+        ("unrelated", "unrelated", "r.json", {"corpus_sha256": "abc"}, None, [1], "题1", "模式"),
+        ("normal", "normal", "other.json", {"corpus_sha256": "abc"}, None, [1], "题1", "source_run"),
+        # 同名但内容不同的检索文件
+        ("normal", "normal", "r.json", {"corpus_sha256": "zzz"}, None, [1], "题1", "source_config"),
+        ("normal", "normal", "r.json", {"corpus_sha256": "abc"}, 0.5, [1], "题1", "min-score"),
+        ("normal", "normal", "r.json", {"corpus_sha256": "abc"}, None, [2], "题1", "题目不一致"),
+        ("normal", "normal", "r.json", {"corpus_sha256": "abc"}, None, [1], "别的题", "题干或标准答案"),
     ],
 )
 def test_tier_rejects_mismatched_runs(
@@ -94,8 +101,10 @@ def test_tier_rejects_mismatched_runs(
     fixed_mode: str,
     agent_mode: str,
     agent_source: str,
+    source_config: dict[str, str],
     min_score: float | None,
     agent_ids: list[int],
+    question: str,
     message: str,
 ) -> None:
     fixed = write(tmp_path / "f.json", fixed_mode, [row(1, True, True, 0.001, 1)], min_score=min_score)
@@ -103,8 +112,8 @@ def test_tier_rejects_mismatched_runs(
     agent.write_text(
         json.dumps(
             {
-                "config": {"mode": agent_mode, "source_run": agent_source},
-                "queries": [row(i, True, True, 0.02, 9) for i in agent_ids],
+                "config": {"mode": agent_mode, "source_run": agent_source, "source_config": source_config},
+                "queries": [row(i, True, True, 0.02, 9, question=question) for i in agent_ids],
             }
         )
     )

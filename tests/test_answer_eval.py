@@ -7,7 +7,7 @@ from fakes import FakeChatClient
 
 from statute_qa import answer_eval
 from statute_qa.data import Article, corpus_hash, load_queries
-from statute_qa.llm import Completion
+from statute_qa.llm import BadResponse, Completion
 from statute_qa.repealed import REPEALED_DOCUMENTS, law_name
 
 
@@ -267,3 +267,21 @@ def test_repealed_list_matches_corpus_names() -> None:
 
     present = {law_name(a) for a in load_corpus(corpus)}
     assert REPEALED_DOCUMENTS - present == set()
+
+
+def test_failed_call_keeps_reported_usage_and_cost(
+    run_file: Path, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    truncated = BadResponse("回复被截断")
+    truncated.usage = (100, 20, 50, None)
+    ok = Completion(reply("见[1]。", [(1, "工资应当按月支付。")]), 5, 5, 1, False)
+    client = FakeChatClient({"押金什么时候退？": truncated, "离职后如何追讨工资？": ok})
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    prices = ["--price-in", "2", "--price-out", "4", "--price-cached", "1"]
+    answer_eval.main(["--run", str(run_file), "--limit", "2", "--data-dir", str(raw), *prices])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    failed = json.loads(path.read_text())["queries"][1]
+    assert failed["reason"] == "call_error" and (failed["prompt_tokens"], failed["completion_tokens"]) == (100, 20)
+    # (100 − 50) × 2 + 50 × 1 + 20 × 4 = 230
+    assert failed["cost"] == pytest.approx(230 / 1e6)

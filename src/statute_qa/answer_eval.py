@@ -17,8 +17,8 @@ import httpx
 
 from .answer import Checked, answer_question
 from .data import Article, corpus_hash, load_corpus
-from .llm import ChatClient, client_from_env, load_env
-from .pricing import add_price_args, check_price_args, cost, p95
+from .llm import BadResponse, ChatClient, client_from_env, load_env
+from .pricing import Usage, add_price_args, check_price_args, cost, p95
 from .repealed import is_repealed, law_name
 
 
@@ -91,6 +91,7 @@ def _evaluate_query(
 ) -> _Record:
     ids = [h["article_id"] for h in hits]
     completion = None
+    failed_usage: Usage | None = None
     seconds = 0.0
     if args.min_score is not None and (not hits or hits[0]["score"] < args.min_score):
         checked = Checked(False, "low_score", "", (), 0, (), ())
@@ -99,10 +100,17 @@ def _evaluate_query(
         try:
             checked, completion = answer_question(client, query["question"], [corpus[i] for i in ids])
             seconds = completion.seconds
-        except (httpx.HTTPError, ValueError):
-            # 中转站断连或返回内容残缺：这一题记为调用失败并拒答，不中断整次评测；耗时照实记录，token 未知。
+        except (httpx.HTTPError, ValueError) as exc:
+            # 中转站断连或返回内容残缺：这一题记为调用失败并拒答，不中断整次评测；耗时照实记录。
+            # 回复不可用但接口报了用量（例如被截断）时上游照样计费，用量和花费照算；否则记为未知。
             checked = Checked(False, "call_error", "", (), 0, (), ())
             seconds = perf_counter() - start
+            failed_usage = exc.usage if isinstance(exc, BadResponse) else None
+    usage: Usage | None = (
+        (completion.prompt_tokens, completion.completion_tokens, completion.cached_prompt_tokens, None)
+        if completion
+        else failed_usage
+    )
     return _Record(
         query_id=query["query_id"],
         question=query["question"],
@@ -121,16 +129,11 @@ def _evaluate_query(
             {"ref": ref, "article_id": ids[ref - 1] if 1 <= ref <= len(ids) else None, "quote": quote, "valid": ok}
             for ref, quote, ok in checked.citations
         ],
-        prompt_tokens=completion.prompt_tokens if completion else None,
-        completion_tokens=completion.completion_tokens if completion else None,
+        prompt_tokens=usage[0] if usage else None,
+        completion_tokens=usage[1] if usage else None,
         seconds=seconds,
         cached=completion.cached if completion else False,
-        cost=cost(
-            [(completion.prompt_tokens, completion.completion_tokens, completion.cached_prompt_tokens, None)]
-            if completion
-            else [],
-            args,
-        ),
+        cost=cost([usage] if usage else [], args),
     )
 
 
