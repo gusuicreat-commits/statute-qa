@@ -18,7 +18,7 @@ import httpx
 from .answer import Checked, answer_question
 from .data import Article, corpus_hash, load_corpus
 from .llm import BadResponse, ChatClient, client_from_env, load_env
-from .pricing import Usage, add_price_args, check_price_args, cost, p95
+from .pricing import Usage, add_price_args, cached_unknown, check_price_args, cost, p95
 from .repealed import is_repealed, law_name
 
 
@@ -47,6 +47,7 @@ class _AnswerRecord:
 class _Record(_AnswerRecord):
     candidate_ids: list[int]
     cost: float | None
+    cost_upper_bound: bool
 
 
 def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, Article]) -> list[list[dict[str, Any]]]:
@@ -134,6 +135,7 @@ def _evaluate_query(
         seconds=seconds,
         cached=completion.cached if completion else False,
         cost=cost([usage] if usage else [], args),
+        cost_upper_bound=bool(usage) and cached_unknown([usage] if usage else []),
     )
 
 
@@ -181,6 +183,7 @@ def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
         "p95_seconds": p95(seconds),
         "mean_cost": _ratio(sum(costs), len(costs)),
         "p95_cost": p95(costs),
+        "cost_upper_bound_queries": sum(r.cost is not None and r.cost_upper_bound for r in called),
         "calls": len(fresh),
         "cache_hits": sum(r.cached for r in rows),
     }

@@ -122,6 +122,8 @@ def test_answer_eval(
         "seconds": 20,
         "cached": True,
         "cost": pytest.approx((40 * 2 + 9 * 4) / 1e6),
+        # 假回复没报缓存输入量，花费按没命中缓存算，是上限。
+        "cost_upper_bound": True,
     }
     if mode == "normal":
         assert rows[2]["valid_article_ids"] == [17, 24] and rows[2]["invalid_citations"] == 1
@@ -144,6 +146,7 @@ def test_answer_eval(
             "p95_seconds": 20,
             "mean_cost": pytest.approx((68 + 116 + 36 + 80) / 4 / 1e6),
             "p95_cost": pytest.approx(116 / 1e6),
+            "cost_upper_bound_queries": 4,
             "calls": 3,
             "cache_hits": 1,
             "answer_rate_with_gold_candidate": 1 / 4,
@@ -168,6 +171,7 @@ def test_answer_eval(
             "p95_seconds": 20,
             "mean_cost": pytest.approx((68 + 116 + 36) / 3 / 1e6),
             "p95_cost": pytest.approx(116 / 1e6),
+            "cost_upper_bound_queries": 3,
             "calls": 2,
             "cache_hits": 1,
         }

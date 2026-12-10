@@ -14,7 +14,10 @@ from .pricing import p95
 class _Record(_AnswerRecord):
     # 这题最后用的是哪一组的回答：固定流程作答就用它，拒答才交给模型自己查。
     source: str
+    # 固定流程这一题的结果（None 表示作答，否则是拒答或调用失败的原因），看得出是因为什么转交的。
+    fixed_reason: str | None
     cost: float | None
+    cost_upper_bound: bool
 
 
 _BASE_FIELDS = [f.name for f in fields(_AnswerRecord)]
@@ -30,7 +33,13 @@ def _combine(fixed: dict[str, Any], agent: dict[str, Any] | None) -> _Record:
     # 早于加价格参数的固定流程结果没有 cost 字段，按花费未知处理。
     if agent is None:
         row = {name: fixed[name] for name in _BASE_FIELDS}
-        return _Record(**row, source="fixed", cost=fixed.get("cost"))
+        return _Record(
+            **row,
+            source="fixed",
+            fixed_reason=None,
+            cost=fixed.get("cost"),
+            cost_upper_bound=bool(fixed.get("cost_upper_bound")),
+        )
     row = {name: agent[name] for name in _BASE_FIELDS}
     # 转交的题两段都花了：花费、耗时和各类 token 都把两段相加，任一段未知则合计未知。
     for key in ("cost", "seconds", "prompt_tokens", "completion_tokens"):
@@ -38,7 +47,8 @@ def _combine(fixed: dict[str, Any], agent: dict[str, Any] | None) -> _Record:
         row[key] = None if first is None or second is None else first + second
     cost = row.pop("cost")
     row["cached"] = fixed["cached"] and agent["cached"]
-    return _Record(**row, source="agent", cost=cost)
+    upper = bool(fixed.get("cost_upper_bound")) or bool(agent.get("cost_upper_bound"))
+    return _Record(**row, source="agent", fixed_reason=fixed["reason"], cost=cost, cost_upper_bound=upper)
 
 
 def _summarize(rows: list[_Record]) -> dict[str, object]:
@@ -49,6 +59,7 @@ def _summarize(rows: list[_Record]) -> dict[str, object]:
         "mean_cost": _ratio(sum(costs), len(costs)),
         "p95_cost": p95(costs),
         "unknown_cost_queries": len(rows) - len(costs),
+        "cost_upper_bound_queries": sum(r.cost is not None and r.cost_upper_bound for r in rows),
         "mean_seconds": _ratio(sum(seconds), len(seconds)),
         "p95_seconds": p95(seconds),
     }
@@ -65,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     fixed, agent = _load(args.fixed), _load(args.agent)
     fixed_config, agent_config = fixed["config"], agent["config"]
+    if "top" not in fixed_config or "max_turns" not in agent_config:
+        # 两个位置传反或都传同一类结果时，同一笔花费会被加两次。
+        raise SystemExit("--fixed 要传 answer_eval 的结果，--agent 要传 agent_eval 的结果")
     if fixed_config["mode"] != agent_config["mode"] or fixed_config["mode"] not in ("normal", "no-gold"):
         raise SystemExit("两份结果的模式必须相同，且是 normal 或 no-gold")
     if (fixed_config["source_run"], fixed_config["source_config"]) != (

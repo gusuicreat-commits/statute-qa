@@ -48,11 +48,13 @@ def test_tier_uses_agent_only_when_fixed_refuses(
         "normal",
         [row(1, True, True, 0.001, 2, candidate_ids=[1]), row(2, False, False, 0.001, 3, candidate_ids=[2])],
         min_score=None,
+        top=5,
     )
     agent = write(
         tmp_path / "agent.json",
         "normal",
         [row(1, True, False, 0.03, 30, read_ids=[2]), row(2, True, True, 0.05, 40, read_ids=[1])],
+        max_turns=30,
     )
     tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
     (path,) = (tmp_path / "runs").glob("*Z-tier-normal-r.json")
@@ -61,6 +63,7 @@ def test_tier_uses_agent_only_when_fixed_refuses(
     rows = data["queries"]
     # 第 1 题固定流程答了，对照组的回答和花费都不算；第 2 题拒答，交给对照组，花费和耗时两段相加。
     assert [r["source"] for r in rows] == ["fixed", "agent"]
+    assert [r["fixed_reason"] for r in rows] == [None, "model_refused"]
     assert rows[1]["answer_article_ids"] == [1] and rows[1]["seconds"] == 43
     assert (rows[0]["prompt_tokens"], rows[1]["prompt_tokens"]) == (10, 20)
     assert [r["cost"] for r in rows] == pytest.approx([0.001, 0.051])
@@ -75,8 +78,8 @@ def test_tier_cost_unknown_when_either_side_unknown(tmp_path: Path, monkeypatch:
     monkeypatch.chdir(tmp_path)
     old = row(1, False, False, None, 1)
     del old["cost"]  # 早于价格参数的固定流程结果没有这个字段
-    fixed = write(tmp_path / "f.json", "normal", [old], min_score=None)
-    agent = write(tmp_path / "a.json", "normal", [row(1, True, True, 0.02, 9)])
+    fixed = write(tmp_path / "f.json", "normal", [old], min_score=None, top=5)
+    agent = write(tmp_path / "a.json", "normal", [row(1, True, True, 0.02, 9)], max_turns=30)
     tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
     (path,) = (tmp_path / "runs").glob("*.json")
     data = json.loads(path.read_text())
@@ -107,15 +110,38 @@ def test_tier_rejects_mismatched_runs(
     question: str,
     message: str,
 ) -> None:
-    fixed = write(tmp_path / "f.json", fixed_mode, [row(1, True, True, 0.001, 1)], min_score=min_score)
+    fixed = write(tmp_path / "f.json", fixed_mode, [row(1, True, True, 0.001, 1)], min_score=min_score, top=5)
     agent = tmp_path / "a.json"
     agent.write_text(
         json.dumps(
             {
-                "config": {"mode": agent_mode, "source_run": agent_source, "source_config": source_config},
+                "config": {
+                    "mode": agent_mode,
+                    "source_run": agent_source,
+                    "source_config": source_config,
+                    "max_turns": 30,
+                },
                 "queries": [row(i, True, True, 0.02, 9, question=question) for i in agent_ids],
             }
         )
     )
     with pytest.raises(SystemExit, match=message):
         tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
+
+
+def test_tier_rejects_swapped_reports(tmp_path: Path) -> None:
+    fixed = write(tmp_path / "f.json", "normal", [row(1, False, False, 0.001, 1)], min_score=None, top=5)
+    with pytest.raises(SystemExit, match="answer_eval"):
+        tier_eval.main(["--fixed", str(fixed), "--agent", str(fixed)])
+
+
+def test_tier_marks_upper_bound_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    fixed = write(
+        tmp_path / "f.json", "normal", [row(1, False, False, 0.001, 1, cost_upper_bound=True)], min_score=None, top=5
+    )
+    agent = write(tmp_path / "a.json", "normal", [row(1, True, True, 0.02, 9, cost_upper_bound=False)], max_turns=30)
+    tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    data = json.loads(path.read_text())
+    assert data["queries"][0]["cost_upper_bound"] is True and data["metrics"]["cost_upper_bound_queries"] == 1

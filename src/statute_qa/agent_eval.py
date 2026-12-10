@@ -14,7 +14,7 @@ from .agent import AgentTools, answer_question
 from .answer_eval import _answer_metrics, _AnswerRecord, _mean_known, _ratio
 from .data import corpus_hash, load_corpus
 from .llm import CachedChatClient, ChatClient, HttpChatClient, load_env
-from .pricing import Usage, add_price_args, check_price_args, cost, p95
+from .pricing import Usage, add_price_args, cached_unknown, check_price_args, cost, p95
 from .retrieve.bm25 import BM25Retriever
 
 
@@ -27,6 +27,7 @@ class _Record(_AnswerRecord):
     cached_prompt_tokens: int | None
     reasoning_tokens: int | None
     cost: float | None
+    cost_upper_bound: bool
 
 
 def _client_from_env() -> CachedChatClient:
@@ -97,6 +98,7 @@ def _evaluate_query(
         cached_prompt_tokens=cached,
         reasoning_tokens=_total_tokens([u[3] for u in usages], require_all=True),
         cost=cost(usages, args),
+        cost_upper_bound=cached_unknown(usages),
     )
 
 
@@ -122,6 +124,7 @@ def _summarize(rows: list[_Record]) -> dict[str, object]:
         "unknown_token_calls": sum(row.prompt_tokens is None or row.completion_tokens is None for row in rows),
         "mean_cost": _ratio(sum(costs), len(costs)),
         "p95_cost": p95(costs),
+        "cost_upper_bound_queries": sum(row.cost is not None and row.cost_upper_bound for row in rows),
         "mean_seconds": _ratio(sum(seconds), len(seconds)),
         "p95_seconds": p95(seconds),
         "calls": sum(not row.cached for row in rows),
