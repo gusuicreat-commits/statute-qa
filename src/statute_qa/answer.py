@@ -67,7 +67,8 @@ def _quoted_from(quote: str, content: str) -> bool:
     """摘录去空白后能在正文里逐字找到。原文自带省略号时整段照抄也算，所以先按整段找。
     找不到再按省略号切段：每一段都要至少 MIN_QUOTE_CHARS 个字、逐字出现，并且按原文
     先后顺序出现；首尾的省略号只表示截取，切出的空段不算。"""
-    if len(quote) >= MIN_QUOTE_CHARS and quote in content:
+    whole = re.sub(r"^(?:…+|\.{3,})|(?:…+|\.{3,})$", "", quote)
+    if len(whole) >= MIN_QUOTE_CHARS and whole in content:
         return True
     parts = [p for p in re.split(r"…+|\.{3,}", quote) if p]
     if not parts or any(len(p) < MIN_QUOTE_CHARS for p in parts):

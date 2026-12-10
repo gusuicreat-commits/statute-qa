@@ -135,6 +135,6 @@ def test_quote_with_ellipsis_needs_each_part_verbatim_and_in_order(
 
 def test_quote_keeps_ellipsis_that_is_in_the_article_itself() -> None:
     article = Article(id=1, name="专利法实施细则第十七条", content="并不得使用“如权利要求……所述的……”一类的引用语")
-    quote = "不得使用“如权利要求……所述的……”一类的引用语"
-    checked = check(REPLY | {"citations": [{"ref": 1, "quote": quote}]}, [article])
-    assert checked.answered and checked.citations == ((1, quote, True),)
+    for quote in ["不得使用“如权利要求……所述的……”一类的引用语", "……不得使用“如权利要求……所述的……”一类的"]:
+        checked = check(REPLY | {"citations": [{"ref": 1, "quote": quote}]}, [article])
+        assert checked.answered and checked.citations == ((1, quote, True),)
