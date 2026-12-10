@@ -121,6 +121,9 @@ def test_quote_not_used_in_answer_is_not_an_answer_ref(articles: list[Article]) 
         ("工资应当按月……工资。", False),  # 有一段不足 6 个字
         ("工资应当按月……拖欠的工钱全额", False),  # 有一段原文里没有
         ("……", False),
+        ("……工资应当按月支付", True),  # 首尾省略号只表示截取
+        ("不得拖欠工资……", True),
+        ("……工资。", False),
     ],
 )
 def test_quote_with_ellipsis_needs_each_part_verbatim_and_in_order(
@@ -128,3 +131,10 @@ def test_quote_with_ellipsis_needs_each_part_verbatim_and_in_order(
 ) -> None:
     checked = check(REPLY | {"citations": [{"ref": 1, "quote": quote}]}, articles)
     assert checked.answered is ok and checked.citations == ((1, quote, ok),)
+
+
+def test_quote_keeps_ellipsis_that_is_in_the_article_itself() -> None:
+    article = Article(id=1, name="专利法实施细则第十七条", content="并不得使用“如权利要求……所述的……”一类的引用语")
+    quote = "不得使用“如权利要求……所述的……”一类的引用语"
+    checked = check(REPLY | {"citations": [{"ref": 1, "quote": quote}]}, [article])
+    assert checked.answered and checked.citations == ((1, quote, True),)
