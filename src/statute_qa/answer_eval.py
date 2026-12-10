@@ -2,6 +2,7 @@ import argparse
 import json
 import math
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -21,11 +22,10 @@ from .repealed import is_repealed, law_name
 
 
 @dataclass
-class _Record:
+class _AnswerRecord:
     query_id: int
     question: str
     mode: str
-    candidate_ids: list[int]
     gold_ids: list[int]
     answered: bool
     reason: str | None
@@ -40,6 +40,11 @@ class _Record:
     completion_tokens: int | None
     seconds: float
     cached: bool
+
+
+@dataclass
+class _Record(_AnswerRecord):
+    candidate_ids: list[int]
 
 
 def _unrelated_hits(queries: list[dict[str, Any]], top: int, corpus: dict[int, Article]) -> list[list[dict[str, Any]]]:
@@ -130,15 +135,14 @@ def _mean_known(values: list[int | None]) -> float | None:
     return _ratio(sum(known), len(known))
 
 
-def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
+def _answer_metrics(rows: Sequence[_AnswerRecord]) -> dict[str, object]:
     answered = [r for r in rows if r.answered]
     valid = sum(len(r.valid_article_ids) for r in rows)
     # 标准答案命中只看正文实际标注的法条；作答题里正文标的编号都已核对通过。
     gold_counts = [sum(i in r.gold_ids for i in r.answer_article_ids) for r in answered]
     called = [r for r in rows if r.reason != "low_score"]
-    replied = [r for r in called if r.reason != "call_error"]
-    fresh = [r for r in called if not r.cached]
-    metrics: dict[str, object] = {
+    replied = [r for r in called if r.reason not in ("call_error", "turn_limit")]
+    return {
         "num_queries": len(rows),
         "answer_rate": _ratio(len(answered), len(rows)),
         # 调用失败也算拒答；单列失败率，并只在拿到回复的题里算模型自己拒答的比例，避免把接口故障当成会拒答。
@@ -148,6 +152,13 @@ def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
         "valid_citation_rate": _ratio(valid, valid + sum(r.invalid_citations for r in rows)),
         "answered_gold_hit_rate": _ratio(sum(n > 0 for n in gold_counts), len(answered)),
         "answered_gold_citation_rate": _ratio(sum(gold_counts), sum(len(r.answer_article_ids) for r in answered)),
+    }
+
+
+def _summarize(rows: list[_Record], mode: str) -> dict[str, object]:
+    called = [r for r in rows if r.reason != "low_score"]
+    fresh = [r for r in called if not r.cached]
+    metrics = _answer_metrics(rows) | {
         # token 只对拿到回复、且接口报了用量的调用求平均；未知的单独计数。
         "mean_prompt_tokens": _mean_known([r.prompt_tokens for r in called]),
         "mean_completion_tokens": _mean_known([r.completion_tokens for r in called]),
