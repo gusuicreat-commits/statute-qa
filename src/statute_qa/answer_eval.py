@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .answer import Checked, answer_question
+from .answer import ANSWER_RULE, Checked, answer_question
 from .data import Article, corpus_hash, load_corpus
 from .llm import BadResponse, ChatClient, client_from_env, load_env
 from .pricing import Usage, add_price_args, cached_unknown, check_price_args, cost, p95
@@ -246,6 +246,7 @@ def main(argv: list[str] | None = None) -> None:
         "config": {
             "model": client.model,
             "effort": effort,
+            "answer_rule": ANSWER_RULE,
             "endpoint_host": urlparse(client.endpoint).hostname,
             "top": args.top,
             "mode": args.mode,

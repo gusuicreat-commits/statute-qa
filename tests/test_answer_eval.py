@@ -6,6 +6,7 @@ import pytest
 from fakes import FakeChatClient
 
 from statute_qa import answer_eval
+from statute_qa.answer import ANSWER_RULE
 from statute_qa.data import Article, corpus_hash, load_queries
 from statute_qa.llm import BadResponse, Completion
 from statute_qa.repealed import REPEALED_DOCUMENTS, law_name
@@ -92,6 +93,7 @@ def test_answer_eval(
         "mode": mode,
         "model": "test-chat",
         "effort": None,
+        "answer_rule": ANSWER_RULE,
         "endpoint_host": "fake.example",
         "top": 2,
         "min_score": 0.5,

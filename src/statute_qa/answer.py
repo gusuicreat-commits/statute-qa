@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -11,13 +12,17 @@ from .llm import ChatClient, Completion
 def missing_rule(source: str) -> str:
     """缺事实和缺法条分两个清单填：缺法条一律不算作答，不靠模型自己贴的标签。固定流程和对照组共用。"""
     return (
-        "先想清楚提问的人最想知道的核心结论是什么。依据不足时不要硬下结论，按两种情况填写："
+        "先想清楚提问的人要的核心结论是什么，提问里直接问到的每一问都算。依据不足时不要硬下结论，按两种情况填写："
         "核心结论取决于题中没交代的事实时，分情况回答（如果……就……），"
         "在 missing_facts 中列出需要补充的事实（例如是否签了书面合同）；"
         f"{source}里没有得出核心结论所必需的规定时，不下结论，在回答中说明，并在 missing_law 中写明缺少哪方面的法条。"
         "已经依据法条答出核心结论、只是细节或延伸问题缺规定的，在回答里说明即可，不要写进 missing_law。"
         "没有缺的，两个列表都留空。只输出一个 JSON 对象，格式示例：\n"
     )
+
+
+# 回答规则的版本：由规则原文算出，改了规则就会变。评测报告记下它，分级拒绝合并两种规则下的报告。
+ANSWER_RULE = hashlib.sha256(missing_rule("{source}").encode()).hexdigest()[:12]
 
 
 def build_messages(question: str, articles: list[Article]) -> list[dict[str, str]]:
