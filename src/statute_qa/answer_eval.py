@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+import os
 from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -89,6 +90,7 @@ def _evaluate_query(
     args: argparse.Namespace,
     corpus: dict[int, Article],
     client: ChatClient,
+    effort: str | None = None,
 ) -> _Record:
     ids = [h["article_id"] for h in hits]
     completion = None
@@ -99,7 +101,9 @@ def _evaluate_query(
     else:
         start = perf_counter()
         try:
-            checked, completion = answer_question(client, query["question"], [corpus[i] for i in ids])
+            checked, completion = answer_question(
+                client, query["question"], [corpus[i] for i in ids], reasoning_effort=effort
+            )
             seconds = completion.seconds
         except (httpx.HTTPError, ValueError) as exc:
             # 中转站断连或返回内容残缺：这一题记为调用失败并拒答，不中断整次评测；耗时照实记录。
@@ -223,8 +227,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("法条库条数或 corpus_sha256 与来源检索结果不一致")
     load_env()
     client = client_from_env()
+    # 可选的推理强度，给推理模型用；留空时用温度 0，和以前的请求、缓存完全一样。
+    effort = os.environ.get("LLM_EFFORT") or None
     corpus = {a.id: a for a in articles}
-    evaluate = partial(_evaluate_query, args=args, corpus=corpus, client=client)
+    evaluate = partial(_evaluate_query, args=args, corpus=corpus, client=client, effort=effort)
     queries = sorted(source["queries"][: args.limit], key=lambda q: q["query_id"])
     candidates = _candidates(queries, args.mode, args.top, corpus)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -233,6 +239,7 @@ def main(argv: list[str] | None = None) -> None:
     result = {
         "config": {
             "model": client.model,
+            "effort": effort,
             "endpoint_host": urlparse(client.endpoint).hostname,
             "top": args.top,
             "mode": args.mode,
