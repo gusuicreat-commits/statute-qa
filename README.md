@@ -78,7 +78,7 @@ uv run python -m statute_qa.agent_eval --run runs/20261209T034414.172439Z-rerank
 
 默认并行处理 2 道题，同一题内按轮顺序执行。`--limit` 取来源文件前几题，`--data-dir` 默认是 `data/raw`。每轮按接口、模型、推理强度、完整消息和工具定义缓存，重跑会复用各轮原有的回复、用量和耗时。**同一时间不要跑两个评测进程**，两边同时遇到同一条未缓存的请求会各调用一次，重复计费。
 
-`--price-in`、`--price-out`、`--price-cached` 分别是每百万非缓存输入、输出和缓存输入 token 的美元价格，要么三个都给，要么都不给；都不给时不估算费用（花费记为 `null`）。缓存输入量读 `prompt_tokens_details.cached_tokens`，也认顶层的 `prompt_cache_hit_tokens`，两处都报且不一致时按坏回复处理。按原始用量估算每题花费，计算式为 `((输入 − 缓存输入) × 输入价 + 缓存输入 × 缓存价 + 输出 × 输出价) / 1,000,000`。输出已包含推理 token。花费逐轮计算再相加。某一轮不知道缓存输入量（接口没报，或旧版缓存没存这一项）时按没有命中缓存计价，得到的是这题花费的上限，逐题记 `cost_upper_bound`，汇总里单列为 `cost_upper_bound_queries`；某轮报告的缓存输入超过总输入时，这题不计价。调用失败的那一轮（例如回复被截断）上游照样计费，接口报告了用量就算进去；没有报告时（断连、HTTP 错误）这题的用量和花费记为未知，计入 `unknown_token_calls`。
+`--price-in`、`--price-out`、`--price-cached` 分别是每百万非缓存输入、输出和缓存输入 token 的美元价格，要么三个都给，要么都不给；都不给时不估算费用（花费记为 `null`）。缓存输入量读 `prompt_tokens_details.cached_tokens`，也认顶层的 `prompt_cache_hit_tokens`，两处都报且不一致时按坏回复处理。按原始用量估算每题花费，计算式为 `((输入 − 缓存输入) × 输入价 + 缓存输入 × 缓存价 + 输出 × 输出价) / 1,000,000`。输出已包含推理 token。花费逐轮计算再相加。某一轮不知道缓存输入量（接口没报，或旧版缓存没存这一项）时把全部输入按两种输入单价里较高的一种计价，得到的是这题花费的上限，逐题记 `cost_upper_bound`，汇总里单列为 `cost_upper_bound_queries`；某轮报告的缓存输入超过总输入时，这题不计价。调用失败的那一轮（例如回复被截断）上游照样计费，接口报告了用量就算进去；没有报告时（断连、HTTP 错误）这题的用量和花费记为未知，计入 `unknown_token_calls`。
 
 结果写入 `runs/<UTC时间>-agent-<模式>-<来源文件名>.json`。配置记录模型、推理强度、接口主机名、轮数上限和价格。逐题可查看回答、引用核对结果、搜索词、成功读取的法条 id（保留先后顺序和重复项）、工具调用数、模型轮数、token、耗时和是否全部命中本地缓存。
 
@@ -94,7 +94,7 @@ uv run python -m statute_qa.agent_eval --run runs/20261209T034414.172439Z-rerank
 uv run python -m statute_qa.tier_eval --fixed runs/<answer 结果>.json --agent runs/<agent 结果>.json
 ```
 
-结果写入 `runs/<UTC时间>-tier-<模式>-<来源文件名>.json`，逐题记录多一个 `source`（`fixed` 或 `agent`）和 `fixed_reason`（固定流程这题拒答或调用失败的原因，作答为 `null`），看得出是因为什么转交的。指标沿用前两节的定义，按每题最终采用的结果计算（例如固定流程调用失败、对照组接住的题不算进 `call_error_rate`），另报**转交率**（交给对照组的题占比）、花费未知的题数和花费是上限的题数。`--fixed` 只收 `answer_eval` 的结果、`--agent` 只收 `agent_eval` 的结果，传反会被拒绝。
+结果写入 `runs/<UTC时间>-tier-<模式>-<来源文件名>.json`，逐题记录多一个 `source`（`fixed` 或 `agent`）和 `fixed_reason`（固定流程这题拒答或调用失败的原因，作答为 `null`），看得出是因为什么转交的。指标沿用前两节的定义，按每题最终采用的结果计算（例如固定流程调用失败、对照组接住的题不算进 `call_error_rate`），另报**转交率**（交给对照组的题占比）、平均输入和输出 token、用量未知的题数、花费未知的题数和花费是上限的题数。没有 `cost_upper_bound` 字段的旧版报告：缓存输入量已知的题按精确花费算，未知的题花费记为未知。`--fixed` 只收 `answer_eval` 的结果、`--agent` 只收 `agent_eval` 的结果，传反会被拒绝。
 
 ## 当前结果（阶段 1）
 

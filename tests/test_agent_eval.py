@@ -177,3 +177,9 @@ def test_prices_all_or_none(capsys: pytest.CaptureFixture[str]) -> None:
     assert "要么都给" in capsys.readouterr().err
     args = agent_eval._parse_args(["--run", "x"])
     assert cost([(100, 2, None, None)], args) is None
+
+
+def test_unknown_cache_uses_higher_input_price() -> None:
+    args = agent_eval._parse_args(["--run", "x", "--price-in", "1", "--price-out", "4", "--price-cached", "2"])
+    # 缓存输入量未知：100 个输入都按较高的 2 美元算，保证是上限。
+    assert cost([(100, 10, None, None)], args) == pytest.approx((100 * 2 + 10 * 4) / 1e6)

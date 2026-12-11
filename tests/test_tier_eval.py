@@ -145,3 +145,26 @@ def test_tier_marks_upper_bound_cost(tmp_path: Path, monkeypatch: pytest.MonkeyP
     (path,) = (tmp_path / "runs").glob("*.json")
     data = json.loads(path.read_text())
     assert data["queries"][0]["cost_upper_bound"] is True and data["metrics"]["cost_upper_bound_queries"] == 1
+
+
+def test_old_agent_report_without_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧版对照组报告没有 cost_upper_bound：缓存输入量已知按精确值，未知则花费记为未知。"""
+    monkeypatch.chdir(tmp_path)
+    fixed = write(
+        tmp_path / "f.json",
+        "normal",
+        [row(i, False, False, 0.001, 1, cost_upper_bound=False) for i in (1, 2)],
+        min_score=None,
+        top=5,
+    )
+    agent = write(
+        tmp_path / "a.json",
+        "normal",
+        [row(1, True, True, 0.02, 9, cached_prompt_tokens=4), row(2, True, True, 0.02, 9, cached_prompt_tokens=None)],
+        max_turns=30,
+    )
+    tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    data = json.loads(path.read_text())
+    assert [q["cost"] for q in data["queries"]] == [pytest.approx(0.021), None]
+    assert data["metrics"]["mean_prompt_tokens"] == 20 and data["metrics"]["unknown_token_queries"] == 0

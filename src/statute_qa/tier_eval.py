@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .answer_eval import _answer_metrics, _AnswerRecord, _ratio
+from .answer_eval import _answer_metrics, _AnswerRecord, _mean_known, _ratio
 from .pricing import p95
 
 
@@ -28,26 +28,33 @@ def _load(path: Path) -> dict[str, Any]:
     return data
 
 
+def _cost_of(row: dict[str, Any]) -> tuple[float | None, bool]:
+    """取一题的花费和“是否只是上限”。旧版报告没有 cost_upper_bound：缓存输入量已知时花费是精确值，
+    未知时旧版按零缓存算，说不准是不是上限，只能记为未知。"""
+    cost = row.get("cost")
+    if "cost_upper_bound" in row:
+        return cost, bool(row["cost_upper_bound"])
+    if cost is not None and row.get("cached_prompt_tokens", 0) is None:
+        return None, False
+    return cost, False
+
+
 def _combine(fixed: dict[str, Any], agent: dict[str, Any] | None) -> _Record:
     """固定流程作答就用它；拒答（含调用失败）再交给对照组，花费和耗时两段相加。"""
     # 早于加价格参数的固定流程结果没有 cost 字段，按花费未知处理。
     if agent is None:
         row = {name: fixed[name] for name in _BASE_FIELDS}
-        return _Record(
-            **row,
-            source="fixed",
-            fixed_reason=None,
-            cost=fixed.get("cost"),
-            cost_upper_bound=bool(fixed.get("cost_upper_bound")),
-        )
+        cost, upper = _cost_of(fixed)
+        return _Record(**row, source="fixed", fixed_reason=None, cost=cost, cost_upper_bound=upper)
     row = {name: agent[name] for name in _BASE_FIELDS}
     # 转交的题两段都花了：花费、耗时和各类 token 都把两段相加，任一段未知则合计未知。
-    for key in ("cost", "seconds", "prompt_tokens", "completion_tokens"):
+    for key in ("seconds", "prompt_tokens", "completion_tokens"):
         first, second = fixed.get(key), agent.get(key)
         row[key] = None if first is None or second is None else first + second
-    cost = row.pop("cost")
+    (fixed_cost, fixed_upper), (agent_cost, agent_upper) = _cost_of(fixed), _cost_of(agent)
+    cost = None if fixed_cost is None or agent_cost is None else fixed_cost + agent_cost
+    upper = fixed_upper or agent_upper
     row["cached"] = fixed["cached"] and agent["cached"]
-    upper = bool(fixed.get("cost_upper_bound")) or bool(agent.get("cost_upper_bound"))
     return _Record(**row, source="agent", fixed_reason=fixed["reason"], cost=cost, cost_upper_bound=upper)
 
 
@@ -60,6 +67,9 @@ def _summarize(rows: list[_Record]) -> dict[str, object]:
         "p95_cost": p95(costs),
         "unknown_cost_queries": len(rows) - len(costs),
         "cost_upper_bound_queries": sum(r.cost is not None and r.cost_upper_bound for r in rows),
+        "mean_prompt_tokens": _mean_known([r.prompt_tokens for r in rows]),
+        "mean_completion_tokens": _mean_known([r.completion_tokens for r in rows]),
+        "unknown_token_queries": sum(r.prompt_tokens is None or r.completion_tokens is None for r in rows),
         "mean_seconds": _ratio(sum(seconds), len(seconds)),
         "p95_seconds": p95(seconds),
     }

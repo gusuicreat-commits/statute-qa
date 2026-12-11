@@ -23,16 +23,18 @@ def check_price_args(parser: argparse.ArgumentParser, args: argparse.Namespace) 
 
 def cost(usages: Sequence[Usage], args: argparse.Namespace) -> float | None:
     """逐轮算钱再相加；没给单价、任何一轮输入或输出用量未知、或缓存输入超过总输入（用量自相矛盾）时
-    记为未知。缓存输入量未知的轮（接口没报，或旧缓存没存这一项）按没有命中缓存算，得到的是花费上限，
-    用 cached_unknown 标出来。"""
+    记为未知。缓存输入量未知的轮（接口没报，或旧缓存没存这一项）把全部输入按两种输入单价里较高的一种算，
+    得到的是花费上限，用 cached_unknown 标出来。"""
     if args.price_in is None or not usages:
         return None
     total = 0.0
     for prompt, completion, cached, _ in usages:
-        cached = cached or 0
-        if prompt is None or completion is None or cached > prompt:
+        if prompt is None or completion is None or (cached is not None and cached > prompt):
             return None
-        total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
+        if cached is None:
+            total += prompt * max(args.price_in, args.price_cached) + completion * args.price_out
+        else:
+            total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
     return total / 1e6
 
 
