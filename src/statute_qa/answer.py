@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import json
 import re
 from collections.abc import Mapping
@@ -19,10 +20,6 @@ def missing_rule(source: str) -> str:
         "已经依据法条答出核心结论、只是细节或延伸问题缺规定的，在回答里说明即可，不要写进 missing_law。"
         "没有缺的，两个列表都留空。只输出一个 JSON 对象，格式示例：\n"
     )
-
-
-# 回答规则的版本：由规则原文算出，改了规则就会变。评测报告记下它，分级拒绝合并两种规则下的报告。
-ANSWER_RULE = hashlib.sha256(missing_rule("{source}").encode()).hexdigest()[:12]
 
 
 def build_messages(question: str, articles: list[Article]) -> list[dict[str, str]]:
@@ -148,6 +145,13 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
         tuple(verdicts),
         tuple(sorted(marked)),
     )
+
+
+# 回答规则的版本：由提示词里的作答规则和判定代码（解析、摘录核对、作答判定）算出，改了任何一处就会变。
+# 评测报告记下它，分级拒绝合并两种规则下的报告。
+ANSWER_RULE = hashlib.sha256(
+    "\n".join([missing_rule("{source}"), *(inspect.getsource(f) for f in (parse_reply, _quoted_from, check))]).encode()
+).hexdigest()[:12]
 
 
 def answer_question(

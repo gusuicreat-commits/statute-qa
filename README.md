@@ -96,7 +96,7 @@ uv run python -m statute_qa.agent_eval --run runs/20261209T034414.172439Z-rerank
 uv run python -m statute_qa.tier_eval --fixed runs/<answer 结果>.json --agent runs/<agent 结果>.json
 ```
 
-结果写入 `runs/<UTC时间>-tier-<模式>-<来源文件名>.json`，逐题记录多一个 `source`（`fixed` 或 `agent`）和 `fixed_reason`（固定流程这题拒答或调用失败的原因，作答为 `null`），看得出是因为什么转交的。指标沿用前两节的定义，按每题最终采用的结果计算（例如固定流程调用失败、对照组接住的题不算进 `call_error_rate`），另报**转交率**（交给对照组的题占比）、平均输入和输出 token、用量未知的题数、花费未知的题数和花费是上限的题数。没有 `cost_upper_bound` 字段的旧版报告：缓存输入量已知的题按精确花费算，未知的题花费记为未知。`--fixed` 只收 `answer_eval` 的结果、`--agent` 只收 `agent_eval` 的结果，传反会被拒绝；两份结果配置里的 `answer_rule`（回答规则版本，由规则原文算出，改了规则就会变）必须相同，没记录版本的旧报告也会被拒绝，两种回答规则下的作答率不能混在一起算。
+结果写入 `runs/<UTC时间>-tier-<模式>-<来源文件名>.json`，逐题记录多一个 `source`（`fixed` 或 `agent`）和 `fixed_reason`（固定流程这题拒答或调用失败的原因，作答为 `null`），看得出是因为什么转交的。指标沿用前两节的定义，按每题最终采用的结果计算（例如固定流程调用失败、对照组接住的题不算进 `call_error_rate`），另报**转交率**（交给对照组的题占比）、平均输入和输出 token、用量未知的题数、花费未知的题数和花费是上限的题数。没有 `cost_upper_bound` 字段的旧版报告：缓存输入量已知的题按精确花费算，未知的题花费记为未知。`--fixed` 只收 `answer_eval` 的结果、`--agent` 只收 `agent_eval` 的结果，传反会被拒绝；两份结果配置里的 `answer_rule`（回答规则版本，由提示词里的作答规则和判定代码算出，改了任何一处就会变）必须相同，没记录版本的旧报告也会被拒绝，两种回答规则下的作答率不能混在一起算。
 
 ## 当前结果（阶段 1）
 
