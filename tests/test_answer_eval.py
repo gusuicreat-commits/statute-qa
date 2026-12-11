@@ -72,7 +72,9 @@ def test_answer_eval(
             "由谁清理遗产？": Completion(
                 reply("见[9]。", [(1, "遗产管理人应当清理遗产"), (9, "不存在的引用")]), 10, 4, 1, False
             ),
-            "遗产归谁？\n谁来管理？": Completion(reply("给出的法条不涉及遗嘱。", [], "遗嘱继承的规定"), 30, 5, 3, False),
+            "遗产归谁？\n谁来管理？": Completion(
+                reply("给出的法条不涉及遗嘱。", [], "遗嘱继承的规定"), 30, 5, 3, False
+            ),
         }
     )
     monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)

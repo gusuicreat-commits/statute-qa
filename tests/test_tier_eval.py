@@ -175,7 +175,9 @@ def test_old_agent_report_without_flag(tmp_path: Path, monkeypatch: pytest.Monke
 @pytest.mark.parametrize("old_side", ["--fixed", "--agent"])
 def test_tier_rejects_reports_from_before_three_way_status(tmp_path: Path, old_side: str) -> None:
     old = row(1, False, False, 0.001, 1)
-    del old["conditional"]
+    # 中间版本的报告有 conditional，但缺事实和缺法条还合在一个 missing 里。
+    del old["missing_facts"], old["missing_law"]
+    old["missing"] = []
     fixed_rows = [old] if old_side == "--fixed" else [row(1, False, False, 0.001, 1)]
     agent_rows = [old] if old_side == "--agent" else [row(1, True, True, 0.02, 9)]
     fixed = write(tmp_path / "f.json", "normal", fixed_rows, min_score=None, top=5)
