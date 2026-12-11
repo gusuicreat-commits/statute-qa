@@ -125,6 +125,12 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
     )
 
 
-def answer_question(client: ChatClient, question: str, articles: list[Article]) -> tuple[Checked, Completion]:
-    completion = client.complete(build_messages(question, articles))
+def answer_question(
+    client: ChatClient, question: str, articles: list[Article], *, reasoning_effort: str | None = None
+) -> tuple[Checked, Completion]:
+    messages = build_messages(question, articles)
+    # 不设推理强度时按原样调用：请求体（温度 0）和缓存键都和以前一样，已有缓存继续命中。
+    completion = (
+        client.complete(messages, reasoning_effort=reasoning_effort) if reasoning_effort else client.complete(messages)
+    )
     return check(parse_reply(completion.text), articles), completion

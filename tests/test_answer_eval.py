@@ -58,6 +58,7 @@ def test_answer_eval(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LLM_EFFORT", raising=False)
     wage = (1, "工资应当按月支付。")
     wrong = (2, "法条中找不到这句话。")
     client = FakeChatClient(
@@ -86,6 +87,7 @@ def test_answer_eval(
     assert result["config"] == {
         "mode": mode,
         "model": "test-chat",
+        "effort": None,
         "endpoint_host": "fake.example",
         "top": 2,
         "min_score": 0.5,
@@ -289,3 +291,16 @@ def test_failed_call_keeps_reported_usage_and_cost(
     assert failed["reason"] == "call_error" and (failed["prompt_tokens"], failed["completion_tokens"]) == (100, 20)
     # (100 − 50) × 2 + 50 × 1 + 20 × 4 = 230
     assert failed["cost"] == pytest.approx(230 / 1e6)
+
+
+def test_llm_effort_is_passed_and_recorded(
+    run_file: Path, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_EFFORT", "high")
+    ok = Completion(reply("见[1]。", [(1, "工资应当按月支付。")]), 5, 5, 1, False)
+    client = FakeChatClient({"押金什么时候退？": ok, "离职后如何追讨工资？": ok})
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    answer_eval.main(["--run", str(run_file), "--limit", "2", "--data-dir", str(raw)])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    assert json.loads(path.read_text())["config"]["effort"] == "high" and client.efforts == ["high", "high"]

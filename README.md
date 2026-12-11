@@ -34,7 +34,7 @@ uv run python -m statute_qa.evaluate --retriever rerank --model 0.6b --reranker 
 
 ## 带出处的回答
 
-在仓库根目录设置环境变量 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，分别指定 OpenAI 兼容接口的基础地址、密钥和模型名。也可以在根目录的 `.env` 中每行写一个 `KEY=VALUE`，进程中已有的设置优先。基础地址之后会自动拼上 `/chat/completions`。
+在仓库根目录设置环境变量 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，分别指定 OpenAI 兼容接口的基础地址、密钥和模型名。也可以在根目录的 `.env` 中每行写一个 `KEY=VALUE`，进程中已有的设置优先。基础地址之后会自动拼上 `/chat/completions`。可选的 `LLM_EFFORT` 设置推理强度（给推理模型用，此时请求不带温度，结果配置里记为 `effort`）；留空时用温度 0，请求和缓存都和不设时一样。
 
 先用上一节生成的检索结果运行评测。例如，下面三次运行使用同一份候选排名：
 

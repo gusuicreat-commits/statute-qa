@@ -13,6 +13,7 @@ class FakeChatClient:
     def __init__(self, replies: dict[str, Completion | Exception]) -> None:
         self.replies = replies
         self.calls: list[str] = []
+        self.efforts: list[str | None] = []
 
     def complete(
         self,
@@ -23,6 +24,7 @@ class FakeChatClient:
     ) -> Completion:
         question = str(messages[-1]["content"]).removeprefix("问题：").partition("\n\n法条：\n")[0]
         self.calls.append(question)
+        self.efforts.append(reasoning_effort)
         reply = self.replies[question]
         if isinstance(reply, Exception):
             raise reply
