@@ -99,10 +99,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("两份结果必须来自同一份检索结果（source_run 或 source_config 不同）")
     if fixed_config["min_score"] is not None:
         raise SystemExit("固定流程结果用了 --min-score，分级只接受不设门槛的结果")
-    for name, report in (("--fixed", fixed), ("--agent", agent)):
-        if any({"conditional", "missing_facts", "missing_law"} - q.keys() for q in report["queries"]):
-            # 旧报告的回答规则只有“能答/不能答”两种，和分情况回答的新规则不能混在一起算。
-            raise SystemExit(f"{name} 是改成三种回答状态之前的旧报告，请用新版重跑后再分级")
+    rules = fixed_config.get("answer_rule"), agent_config.get("answer_rule")
+    if None in rules or rules[0] != rules[1]:
+        # 两种回答规则下的作答率和转交率不能混在一起算；没记版本的是改规则之前的旧报告。
+        raise SystemExit("两份结果的回答规则版本不同，或是没记录版本的旧报告，请用同一版代码重跑后再分级")
     agent_rows = {q["query_id"]: q for q in agent["queries"]}
     if {q["query_id"] for q in fixed["queries"]} != agent_rows.keys():
         raise SystemExit("两份结果的题目不一致")

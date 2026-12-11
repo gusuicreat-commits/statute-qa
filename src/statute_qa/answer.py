@@ -1,3 +1,5 @@
+import hashlib
+import inspect
 import json
 import re
 from collections.abc import Mapping
@@ -11,10 +13,12 @@ from .llm import ChatClient, Completion
 def missing_rule(source: str) -> str:
     """缺事实和缺法条分两个清单填：缺法条一律不算作答，不靠模型自己贴的标签。固定流程和对照组共用。"""
     return (
-        "依据不足时不要硬下结论，按两种情况填写：结论取决于题中没交代的事实时，分情况回答（如果……就……），"
+        "先想清楚提问的人要的核心结论是什么，提问里直接问到的每一问都算。依据不足时不要硬下结论，按两种情况填写："
+        "核心结论取决于题中没交代的事实时，分情况回答（如果……就……），"
         "在 missing_facts 中列出需要补充的事实（例如是否签了书面合同）；"
-        f"{source}不涵盖回答问题所必需的规定时，不下结论，在回答中说明，并在 missing_law 中写明缺少哪方面的法条。"
-        "两种都不缺时，两个列表都留空。只输出一个 JSON 对象，格式示例：\n"
+        f"{source}里没有得出核心结论所必需的规定时，不下结论，在回答中说明，并在 missing_law 中写明缺少哪方面的法条。"
+        "已经依据法条答出核心结论、只是细节或延伸问题缺规定的，在回答里说明即可，不要写进 missing_law。"
+        "没有缺的，两个列表都留空。只输出一个 JSON 对象，格式示例：\n"
     )
 
 
@@ -141,6 +145,16 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
         tuple(verdicts),
         tuple(sorted(marked)),
     )
+
+
+# 回答规则的版本：由提示词里的作答规则和判定代码（解析、摘录核对、作答判定）算出，改了任何一处就会变。
+# 评测报告记下它，分级拒绝合并两种规则下的报告。
+ANSWER_RULE = hashlib.sha256(
+    "\n".join(
+        [missing_rule("{source}"), f"MIN_QUOTE_CHARS={MIN_QUOTE_CHARS}"]
+        + [inspect.getsource(f) for f in (parse_reply, Checked, _quoted_from, check)]
+    ).encode()
+).hexdigest()[:12]
 
 
 def answer_question(

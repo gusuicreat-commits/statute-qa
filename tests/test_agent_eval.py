@@ -6,6 +6,7 @@ import pytest
 from fakes import FakeAgentClient
 
 from statute_qa import agent_eval
+from statute_qa.answer import ANSWER_RULE
 from statute_qa.data import Article, corpus_hash
 from statute_qa.llm import Completion, ToolCall
 from statute_qa.pricing import cost, p95
@@ -86,6 +87,7 @@ def test_agent_eval(
         "mode": mode,
         "model": "test-agent",
         "effort": "high",
+        "answer_rule": ANSWER_RULE,
         "endpoint_host": "fake.example",
         "max_turns": 2,
         "price_in": 2,

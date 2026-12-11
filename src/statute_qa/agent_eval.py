@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .agent import AgentTools, answer_question
+from .answer import ANSWER_RULE
 from .answer_eval import _answer_metrics, _AnswerRecord, _mean_known, _ratio
 from .data import corpus_hash, load_corpus
 from .llm import CachedChatClient, ChatClient, HttpChatClient, load_env
@@ -171,6 +172,7 @@ def main(argv: list[str] | None = None) -> None:
             "mode": args.mode,
             "model": client.model,
             "effort": effort,
+            "answer_rule": ANSWER_RULE,
             "endpoint_host": urlparse(client.endpoint).hostname,
             "max_turns": args.max_turns,
             "price_in": args.price_in,

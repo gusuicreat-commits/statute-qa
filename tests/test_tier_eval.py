@@ -36,7 +36,7 @@ def row(
 
 
 def write(path: Path, mode: str, rows: list[dict[str, Any]], **config: Any) -> Path:
-    base = {"mode": mode, "source_run": "r.json", "source_config": {"corpus_sha256": "abc"}}
+    base = {"mode": mode, "source_run": "r.json", "source_config": {"corpus_sha256": "abc"}, "answer_rule": "r1"}
     path.write_text(json.dumps({"config": base | config, "queries": rows}))
     return path
 
@@ -122,6 +122,7 @@ def test_tier_rejects_mismatched_runs(
                     "source_run": agent_source,
                     "source_config": source_config,
                     "max_turns": 30,
+                    "answer_rule": "r1",
                 },
                 "queries": [row(i, True, True, 0.02, 9, question=question) for i in agent_ids],
             }
@@ -172,15 +173,18 @@ def test_old_agent_report_without_flag(tmp_path: Path, monkeypatch: pytest.Monke
     assert data["metrics"]["mean_prompt_tokens"] == 20 and data["metrics"]["unknown_token_queries"] == 0
 
 
-@pytest.mark.parametrize("old_side", ["--fixed", "--agent"])
-def test_tier_rejects_reports_from_before_three_way_status(tmp_path: Path, old_side: str) -> None:
-    old = row(1, False, False, 0.001, 1)
-    # 中间版本的报告有 conditional，但缺事实和缺法条还合在一个 missing 里。
-    del old["missing_facts"], old["missing_law"]
-    old["missing"] = []
-    fixed_rows = [old] if old_side == "--fixed" else [row(1, False, False, 0.001, 1)]
-    agent_rows = [old] if old_side == "--agent" else [row(1, True, True, 0.02, 9)]
-    fixed = write(tmp_path / "f.json", "normal", fixed_rows, min_score=None, top=5)
-    agent = write(tmp_path / "a.json", "normal", agent_rows, max_turns=30)
-    with pytest.raises(SystemExit, match=f"{old_side} 是改成三种回答状态之前的旧报告"):
+@pytest.mark.parametrize(("fixed_rule", "agent_rule"), [(None, "r1"), ("r1", None), ("r1", "r2")])
+def test_tier_rejects_reports_under_different_answer_rules(
+    tmp_path: Path, fixed_rule: str | None, agent_rule: str | None
+) -> None:
+    fixed = write(tmp_path / "f.json", "normal", [row(1, False, False, 0.001, 1)], min_score=None, top=5)
+    agent = write(tmp_path / "a.json", "normal", [row(1, True, True, 0.02, 9)], max_turns=30)
+    for path, rule in ((fixed, fixed_rule), (agent, agent_rule)):
+        data = json.loads(path.read_text())
+        if rule is None:
+            del data["config"]["answer_rule"]
+        else:
+            data["config"]["answer_rule"] = rule
+        path.write_text(json.dumps(data))
+    with pytest.raises(SystemExit, match="回答规则版本不同"):
         tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])
