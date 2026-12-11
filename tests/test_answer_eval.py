@@ -37,12 +37,12 @@ def run_file(tmp_path: Path, raw: Path, articles: list[Article]) -> Path:
     return path
 
 
-def reply(answer: str, quotes: list[tuple[int, str]], missing: str = "") -> str:
+def reply(answer: str, quotes: list[tuple[int, str]], missing_law: str = "", missing_fact: str = "") -> str:
     return json.dumps(
         {
-            "can_answer": not missing,
             "answer": answer,
-            "missing": [missing] if missing else [],
+            "missing_facts": [missing_fact] if missing_fact else [],
+            "missing_law": [missing_law] if missing_law else [],
             "citations": [{"ref": ref, "quote": quote} for ref, quote in quotes],
         }
     )
@@ -66,11 +66,15 @@ def test_answer_eval(
             "离职后如何追讨工资？": Completion(
                 reply("见[1][2]。", [wage, (2, "遗产由继承人继承"), wrong]), 20, 7, 2, False
             ),
-            "押金什么时候退？": Completion(reply("见[1]。", [wage]), 40, 9, 20, True),
+            "押金什么时候退？": Completion(
+                reply("见[1]。", [wage], missing_fact="合同约定的退还时间"), 40, 9, 20, True
+            ),
             "由谁清理遗产？": Completion(
                 reply("见[9]。", [(1, "遗产管理人应当清理遗产"), (9, "不存在的引用")]), 10, 4, 1, False
             ),
-            "遗产归谁？\n谁来管理？": Completion(reply("还需了解遗嘱情况。", [], "是否有遗嘱"), 30, 5, 3, False),
+            "遗产归谁？\n谁来管理？": Completion(
+                reply("给出的法条不涉及遗嘱。", [], "遗嘱继承的规定"), 30, 5, 3, False
+            ),
         }
     )
     monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
@@ -111,13 +115,15 @@ def test_answer_eval(
         "candidate_ids": [17, 55],
         "gold_ids": [39],
         "answered": True,
+        "conditional": True,
         "reason": None,
         "answer": "见[1]。",
         "valid_article_ids": [17],
         "answer_article_ids": [17],
         "invalid_citations": 0,
         "bad_refs": [],
-        "missing": [],
+        "missing_facts": ["合同约定的退还时间"],
+        "missing_law": [],
         "citations": [{"ref": 1, "article_id": 17, "quote": "工资应当按月支付。", "valid": True}],
         "prompt_tokens": 40,
         "completion_tokens": 9,
@@ -129,11 +135,12 @@ def test_answer_eval(
     }
     if mode == "normal":
         assert rows[2]["valid_article_ids"] == [17, 24] and rows[2]["invalid_citations"] == 1
-        assert rows[-1]["missing"] == ["是否有遗嘱"]
+        assert rows[-1]["missing_law"] == ["遗嘱继承的规定"]
         assert len(client.calls) == 4
         assert result["metrics"] == {
             "num_queries": 5,
             "answer_rate": 2 / 5,
+            "conditional_answer_rate": 1 / 5,
             "call_error_rate": 0,
             "model_refusal_rate_among_replies": 1 / 4,
             "refusal_reasons": {"bad_ref": 1, "model_refused": 1, "low_score": 1},
@@ -160,6 +167,7 @@ def test_answer_eval(
         assert result["metrics"] == {
             "num_queries": 5,
             "answer_rate": 1 / 5,
+            "conditional_answer_rate": 1 / 5,
             "call_error_rate": 0,
             "model_refusal_rate_among_replies": 0,
             "refusal_reasons": {"bad_ref": 1, "no_valid_citation": 1, "low_score": 2},

@@ -16,13 +16,15 @@ def row(
         "mode": "normal",
         "gold_ids": [1],
         "answered": answered,
+        "conditional": False,
         "reason": None if answered else "model_refused",
         "answer": "答[1]" if answered else "",
         "valid_article_ids": [1 if gold_hit else 2] if answered else [],
         "answer_article_ids": [1 if gold_hit else 2] if answered else [],
         "invalid_citations": 0,
         "bad_refs": [],
-        "missing": [],
+        "missing_facts": [],
+        "missing_law": [],
         "citations": [],
         "prompt_tokens": 10,
         "completion_tokens": 5,
@@ -168,3 +170,17 @@ def test_old_agent_report_without_flag(tmp_path: Path, monkeypatch: pytest.Monke
     data = json.loads(path.read_text())
     assert [q["cost"] for q in data["queries"]] == [pytest.approx(0.021), None]
     assert data["metrics"]["mean_prompt_tokens"] == 20 and data["metrics"]["unknown_token_queries"] == 0
+
+
+@pytest.mark.parametrize("old_side", ["--fixed", "--agent"])
+def test_tier_rejects_reports_from_before_three_way_status(tmp_path: Path, old_side: str) -> None:
+    old = row(1, False, False, 0.001, 1)
+    # 中间版本的报告有 conditional，但缺事实和缺法条还合在一个 missing 里。
+    del old["missing_facts"], old["missing_law"]
+    old["missing"] = []
+    fixed_rows = [old] if old_side == "--fixed" else [row(1, False, False, 0.001, 1)]
+    agent_rows = [old] if old_side == "--agent" else [row(1, True, True, 0.02, 9)]
+    fixed = write(tmp_path / "f.json", "normal", fixed_rows, min_score=None, top=5)
+    agent = write(tmp_path / "a.json", "normal", agent_rows, max_turns=30)
+    with pytest.raises(SystemExit, match=f"{old_side} 是改成三种回答状态之前的旧报告"):
+        tier_eval.main(["--fixed", str(fixed), "--agent", str(agent)])

@@ -4,7 +4,7 @@ from time import perf_counter
 
 import httpx
 
-from .answer import Checked, check, parse_reply
+from .answer import Checked, check, missing_rule, parse_reply
 from .data import Article
 from .llm import BadResponse, ChatClient, Completion, ToolCall
 from .repealed import is_repealed
@@ -14,10 +14,9 @@ _SYSTEM = (
     "你是帮普通人看法条的助手。先用 search 搜索，再用 read 读法条原文，然后作答。"
     "只能依据工具查到的法条原文回答，不能使用自己记得的法律知识，不能编造条文。"
     "用不懂法律的人也能看懂的话作答，每个结论后用[编号]标出依据，在 citations 中逐字摘录对应法条的原文。"
-    "事实或法条不足以回答时，将 can_answer 设为 false，在回答和 missing 中列出还需要知道的事实"
-    "（例如是否签了书面合同），或说明库里缺少哪方面的法条。只输出一个 JSON 对象，格式示例：\n"
-    '{"can_answer": true, "answer": "……[1]。", "citations": [{"ref": 1, "article_id": 123, "quote": "逐字摘录"}],'
-    ' "missing": []}'
+    + missing_rule("库里查得到的法条")
+    + '{"answer": "……[1]。", "citations": [{"ref": 1, "article_id": 123, "quote": "逐字摘录"}],'
+    ' "missing_facts": [], "missing_law": []}'
 )
 
 _TOOLS: list[dict[str, object]] = [
@@ -160,13 +159,13 @@ def answer_question(
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": f"问题：{question}"},
     ]
-    result = AgentResult(Checked(False, "turn_limit", "", (), 0, (), ()))
+    result = AgentResult(Checked(False, "turn_limit", "", (), 0, ()))
     for _ in range(max_turns):
         start = perf_counter()
         try:
             completion = client.complete(messages, tools=_TOOLS, reasoning_effort=reasoning_effort)
         except (httpx.HTTPError, BadResponse) as exc:
-            result.checked = Checked(False, "call_error", "", (), 0, (), ())
+            result.checked = Checked(False, "call_error", "", (), 0, ())
             result.failed_seconds = perf_counter() - start
             result.failed_usage = exc.usage if isinstance(exc, BadResponse) else None
             if result.failed_usage is not None:
