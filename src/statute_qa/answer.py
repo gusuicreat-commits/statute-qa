@@ -150,7 +150,10 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
 # 回答规则的版本：由提示词里的作答规则和判定代码（解析、摘录核对、作答判定）算出，改了任何一处就会变。
 # 评测报告记下它，分级拒绝合并两种规则下的报告。
 ANSWER_RULE = hashlib.sha256(
-    "\n".join([missing_rule("{source}"), *(inspect.getsource(f) for f in (parse_reply, _quoted_from, check))]).encode()
+    "\n".join(
+        [missing_rule("{source}"), f"MIN_QUOTE_CHARS={MIN_QUOTE_CHARS}"]
+        + [inspect.getsource(f) for f in (parse_reply, _quoted_from, check)]
+    ).encode()
 ).hexdigest()[:12]
 
 
