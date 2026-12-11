@@ -152,7 +152,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
 ANSWER_RULE = hashlib.sha256(
     "\n".join(
         [missing_rule("{source}"), f"MIN_QUOTE_CHARS={MIN_QUOTE_CHARS}"]
-        + [inspect.getsource(f) for f in (parse_reply, _quoted_from, check)]
+        + [inspect.getsource(f) for f in (parse_reply, Checked, _quoted_from, check)]
     ).encode()
 ).hexdigest()[:12]
 
