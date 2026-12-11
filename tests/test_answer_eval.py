@@ -7,7 +7,7 @@ from fakes import FakeChatClient
 
 from statute_qa import answer_eval
 from statute_qa.data import Article, corpus_hash, load_queries
-from statute_qa.llm import Completion
+from statute_qa.llm import BadResponse, Completion
 from statute_qa.repealed import REPEALED_DOCUMENTS, law_name
 
 
@@ -74,7 +74,10 @@ def test_answer_eval(
     )
     monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
     answer_eval.main(
-        ["--run", str(run_file), "--mode", mode, "--top", "2", "--min-score", "0.5", "--data-dir", str(raw)]
+        [
+            *("--run", str(run_file), "--mode", mode, "--top", "2", "--min-score", "0.5", "--data-dir", str(raw)),
+            *("--price-in", "2", "--price-out", "4", "--price-cached", "1"),
+        ]
     )
     (path,) = (tmp_path / "runs").glob(f"*Z-answer-{mode}-retrieval.json")
     lines = capsys.readouterr().out.splitlines()
@@ -88,6 +91,9 @@ def test_answer_eval(
         "min_score": 0.5,
         "limit": None,
         "workers": 3,
+        "price_in": 2,
+        "price_out": 4,
+        "price_cached": 1,
         "source_run": run_file.name,
         "source_config": json.loads(run_file.read_text())["config"],
     }
@@ -115,6 +121,9 @@ def test_answer_eval(
         "completion_tokens": 9,
         "seconds": 20,
         "cached": True,
+        "cost": pytest.approx((40 * 2 + 9 * 4) / 1e6),
+        # 假回复没报缓存输入量，花费按没命中缓存算，是上限。
+        "cost_upper_bound": True,
     }
     if mode == "normal":
         assert rows[2]["valid_article_ids"] == [17, 24] and rows[2]["invalid_citations"] == 1
@@ -132,7 +141,12 @@ def test_answer_eval(
             "mean_prompt_tokens": (20 + 40 + 10 + 30) / 4,
             "mean_completion_tokens": (7 + 9 + 4 + 5) / 4,
             "unknown_token_calls": 0,
-            "mean_seconds": 2,
+            # 耗时和花费按发出过调用的 4 题算，缓存命中的题沿用首次耗时（20 秒）。
+            "mean_seconds": (2 + 20 + 1 + 3) / 4,
+            "p95_seconds": 20,
+            "mean_cost": pytest.approx((68 + 116 + 36 + 80) / 4 / 1e6),
+            "p95_cost": pytest.approx(116 / 1e6),
+            "cost_upper_bound_queries": 4,
             "calls": 3,
             "cache_hits": 1,
             "answer_rate_with_gold_candidate": 1 / 4,
@@ -153,7 +167,11 @@ def test_answer_eval(
             "mean_prompt_tokens": 70 / 3,
             "mean_completion_tokens": 20 / 3,
             "unknown_token_calls": 0,
-            "mean_seconds": 1.5,
+            "mean_seconds": (2 + 20 + 1) / 3,
+            "p95_seconds": 20,
+            "mean_cost": pytest.approx((68 + 116 + 36) / 3 / 1e6),
+            "p95_cost": pytest.approx(116 / 1e6),
+            "cost_upper_bound_queries": 3,
             "calls": 2,
             "cache_hits": 1,
         }
@@ -253,3 +271,21 @@ def test_repealed_list_matches_corpus_names() -> None:
 
     present = {law_name(a) for a in load_corpus(corpus)}
     assert REPEALED_DOCUMENTS - present == set()
+
+
+def test_failed_call_keeps_reported_usage_and_cost(
+    run_file: Path, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    truncated = BadResponse("回复被截断")
+    truncated.usage = (100, 20, 50, None)
+    ok = Completion(reply("见[1]。", [(1, "工资应当按月支付。")]), 5, 5, 1, False)
+    client = FakeChatClient({"押金什么时候退？": truncated, "离职后如何追讨工资？": ok})
+    monkeypatch.setattr(answer_eval, "client_from_env", lambda: client)
+    prices = ["--price-in", "2", "--price-out", "4", "--price-cached", "1"]
+    answer_eval.main(["--run", str(run_file), "--limit", "2", "--data-dir", str(raw), *prices])
+    (path,) = (tmp_path / "runs").glob("*.json")
+    failed = json.loads(path.read_text())["queries"][1]
+    assert failed["reason"] == "call_error" and (failed["prompt_tokens"], failed["completion_tokens"]) == (100, 20)
+    # (100 − 50) × 2 + 50 × 1 + 20 × 4 = 230
+    assert failed["cost"] == pytest.approx(230 / 1e6)

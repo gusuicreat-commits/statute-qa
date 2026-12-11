@@ -1,6 +1,5 @@
 import argparse
 import json
-import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -15,6 +14,7 @@ from .agent import AgentTools, answer_question
 from .answer_eval import _answer_metrics, _AnswerRecord, _mean_known, _ratio
 from .data import corpus_hash, load_corpus
 from .llm import CachedChatClient, ChatClient, HttpChatClient, load_env
+from .pricing import Usage, add_price_args, cached_unknown, check_price_args, cost, p95
 from .retrieve.bm25 import BM25Retriever
 
 
@@ -27,6 +27,7 @@ class _Record(_AnswerRecord):
     cached_prompt_tokens: int | None
     reasoning_tokens: int | None
     cost: float | None
+    cost_upper_bound: bool
 
 
 def _client_from_env() -> CachedChatClient:
@@ -41,23 +42,6 @@ def _client_from_env() -> CachedChatClient:
 def _total_tokens(values: list[int | None], *, require_all: bool = False) -> int | None:
     known = [n for n in values if n is not None]
     return sum(known) if known and (not require_all or len(known) == len(values)) else None
-
-
-_Usage = tuple[int | None, int | None, int | None, int | None]
-
-
-def _cost(usages: list[_Usage], *, args: argparse.Namespace) -> float | None:
-    """逐轮算钱再相加；任何一轮输入或输出用量未知，整题花费记为未知。没报告缓存输入的轮按 0 算。"""
-    if args.price_in is None:
-        return None
-    total = 0.0
-    for prompt, completion, cached, _ in usages:
-        cached = cached or 0
-        if prompt is None or completion is None or cached > prompt:
-            # 缓存输入超过总输入说明接口报的用量自相矛盾，这题不计价，避免写出负数花费。
-            return None
-        total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
-    return total / 1e6
 
 
 def _evaluate_query(
@@ -76,7 +60,7 @@ def _evaluate_query(
     ids = result.article_ids_by_ref
     rounds = result.completions
     failed = result.failed_seconds is not None
-    usages: list[_Usage] = [
+    usages: list[Usage] = [
         (c.prompt_tokens, c.completion_tokens, c.cached_prompt_tokens, c.reasoning_tokens) for c in rounds
     ]
     if failed:
@@ -113,12 +97,9 @@ def _evaluate_query(
         turns=len(rounds) + failed,
         cached_prompt_tokens=cached,
         reasoning_tokens=_total_tokens([u[3] for u in usages], require_all=True),
-        cost=_cost(usages, args=args),
+        cost=cost(usages, args),
+        cost_upper_bound=cached_unknown(usages),
     )
-
-
-def _p95(values: list[float]) -> float | None:
-    return sorted(values)[math.ceil(0.95 * len(values)) - 1] if values else None
 
 
 def _summarize(rows: list[_Record]) -> dict[str, object]:
@@ -142,9 +123,10 @@ def _summarize(rows: list[_Record]) -> dict[str, object]:
         "mean_reasoning_tokens": _mean_known([row.reasoning_tokens for row in rows]),
         "unknown_token_calls": sum(row.prompt_tokens is None or row.completion_tokens is None for row in rows),
         "mean_cost": _ratio(sum(costs), len(costs)),
-        "p95_cost": _p95(costs),
+        "p95_cost": p95(costs),
+        "cost_upper_bound_queries": sum(row.cost is not None and row.cost_upper_bound for row in rows),
         "mean_seconds": _ratio(sum(seconds), len(seconds)),
-        "p95_seconds": _p95(seconds),
+        "p95_seconds": p95(seconds),
         "calls": sum(not row.cached for row in rows),
         "cache_hits": sum(row.cached for row in rows),
     }
@@ -158,18 +140,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--max-turns", type=int, default=30)
     parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
-    parser.add_argument("--price-in", type=float)
-    parser.add_argument("--price-out", type=float)
-    parser.add_argument("--price-cached", type=float)
+    add_price_args(parser)
     args = parser.parse_args(argv)
     if args.workers <= 0 or args.max_turns <= 0 or (args.limit is not None and args.limit <= 0):
         parser.error("--workers、--max-turns 和 --limit 必须大于 0")
-    prices = (args.price_in, args.price_out, args.price_cached)
-    if any(p is not None for p in prices) and any(p is None for p in prices):
-        # 只给一部分单价时，缺的那类会被当成免费，花费算少；要算钱就三个都给。
-        parser.error("--price-in、--price-out 和 --price-cached 要么都给，要么都不给")
-    if not all(p is None or (math.isfinite(p) and p >= 0) for p in prices):
-        parser.error("--price-in、--price-out 和 --price-cached 必须是有限的非负数")
+    check_price_args(parser, args)
     return args
 
 

@@ -8,6 +8,7 @@ from fakes import FakeAgentClient
 from statute_qa import agent_eval
 from statute_qa.data import Article, corpus_hash
 from statute_qa.llm import Completion, ToolCall
+from statute_qa.pricing import cost, p95
 
 
 @pytest.fixture
@@ -153,21 +154,21 @@ def test_agent_config_reports_missing_env_keys(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_p95_uses_nearest_rank() -> None:
-    assert agent_eval._p95([float(i) for i in range(20, 0, -1)]) == 19
-    assert agent_eval._p95([]) is None
+    assert p95([float(i) for i in range(20, 0, -1)]) == 19
+    assert p95([]) is None
 
 
 def test_cost_counts_failed_round_and_unknown_usage() -> None:
     args = agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "10", "--price-cached", "0.1"])
     ok = (100, 20, 50, None)
     # 逐轮相加：(50×2 + 50×0.1 + 20×10) + 失败轮 (120×2 + 240×10)
-    assert agent_eval._cost([ok, (120, 240, None, None)], args=args) == pytest.approx((305 + 2640) / 1e6)
-    assert agent_eval._cost([ok, (None, None, None, None)], args=args) is None
+    assert cost([ok, (120, 240, None, None)], args) == pytest.approx((305 + 2640) / 1e6)
+    assert cost([ok, (None, None, None, None)], args) is None
 
 
 def test_cost_rejects_cached_above_prompt() -> None:
     args = agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "4", "--price-cached", "1"])
-    assert agent_eval._cost([(100, 2, 300, None)], args=args) is None
+    assert cost([(100, 2, 300, None)], args) is None
 
 
 def test_prices_all_or_none(capsys: pytest.CaptureFixture[str]) -> None:
@@ -175,4 +176,10 @@ def test_prices_all_or_none(capsys: pytest.CaptureFixture[str]) -> None:
         agent_eval._parse_args(["--run", "x", "--price-in", "2", "--price-out", "4"])
     assert "要么都给" in capsys.readouterr().err
     args = agent_eval._parse_args(["--run", "x"])
-    assert agent_eval._cost([(100, 2, None, None)], args=args) is None
+    assert cost([(100, 2, None, None)], args) is None
+
+
+def test_unknown_cache_uses_higher_input_price() -> None:
+    args = agent_eval._parse_args(["--run", "x", "--price-in", "1", "--price-out", "4", "--price-cached", "2"])
+    # 缓存输入量未知：100 个输入都按较高的 2 美元算，保证是上限。
+    assert cost([(100, 10, None, None)], args) == pytest.approx((100 * 2 + 10 * 4) / 1e6)
