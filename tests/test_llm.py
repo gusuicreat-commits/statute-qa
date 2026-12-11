@@ -64,7 +64,7 @@ def test_http_does_not_resend_after_request_was_sent(error: httpx.TransportError
 
 
 def test_truncated_reply_is_not_cached(tmp_path: Path) -> None:
-    body = {"choices": [{"message": {"content": '{"can_answer": tr'}, "finish_reason": "length"}]}
+    body = {"choices": [{"message": {"content": '{"status": "ans'}, "finish_reason": "length"}]}
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
     client = CachedChatClient(HttpChatClient("https://test.invalid", "k", "fake", transport=transport), tmp_path)
     with pytest.raises(BadResponse, match="截断"):

@@ -30,6 +30,7 @@ class _AnswerRecord:
     mode: str
     gold_ids: list[int]
     answered: bool
+    conditional: bool
     reason: str | None
     answer: str
     valid_article_ids: list[int]
@@ -123,6 +124,7 @@ def _evaluate_query(
         candidate_ids=ids,
         gold_ids=query["gold_ids"],
         answered=checked.answered,
+        conditional=checked.conditional,
         reason=checked.reason,
         answer=checked.answer,
         valid_article_ids=[ids[n - 1] for n in checked.valid_refs],
@@ -162,6 +164,8 @@ def _answer_metrics(rows: Sequence[_AnswerRecord]) -> dict[str, object]:
     return {
         "num_queries": len(rows),
         "answer_rate": _ratio(len(answered), len(rows)),
+        # 作答里分情况回答（结论取决于题中没交代的事实）的题占全部题的比例，已含在 answer_rate 里。
+        "conditional_answer_rate": _ratio(sum(r.conditional for r in answered), len(rows)),
         # 调用失败也算拒答；单列失败率，并只在拿到回复的题里算模型自己拒答的比例，避免把接口故障当成会拒答。
         "call_error_rate": _ratio(sum(r.reason == "call_error" for r in rows), len(rows)),
         "model_refusal_rate_among_replies": _ratio(sum(r.reason == "model_refused" for r in replied), len(replied)),

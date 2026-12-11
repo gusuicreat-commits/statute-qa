@@ -12,9 +12,11 @@ def build_messages(question: str, articles: list[Article]) -> list[dict[str, str
     system = (
         "你是帮普通人看法条的助手。只能依据下面给出的法条回答，不能使用自己记得的法律知识，不能编造条文。"
         "用不懂法律的人也能看懂的话作答，每个结论后用[编号]标出依据，在 citations 中逐字摘录对应法条的原文。"
-        "事实或法条不足以回答时，将 can_answer 设为 false，在回答和 missing 中列出还需要知道的事实"
-        "（例如是否签了书面合同），或说明库里缺少哪方面的法条。只输出一个 JSON 对象，格式示例：\n"
-        '{"can_answer": true, "answer": "……[1]。", "citations": [{"ref": 1, "quote": "从第 1 条原文里逐字摘的一句话"}],'
+        '按情况把 status 设为三种之一：法条和题中事实都够，直接回答，设为 "answer"，missing 留空；'
+        '法条够、但结论取决于题中没交代的事实，设为 "conditional"，分情况回答（如果……就……），'
+        '在 missing 中列出需要补充的事实（例如是否签了书面合同）；给出的法条不涵盖问题的关键点，设为 "refuse"，'
+        "不下结论，在回答和 missing 中说明缺少哪方面的法条。只输出一个 JSON 对象，格式示例：\n"
+        '{"status": "answer", "answer": "……[1]。", "citations": [{"ref": 1, "quote": "从第 1 条原文里逐字摘的一句话"}],'
         ' "missing": []}'
     )
     sources = "\n".join(f"[{n}] {a.name}\n{a.content}" for n, a in enumerate(articles, 1))
@@ -24,6 +26,10 @@ def build_messages(question: str, articles: list[Article]) -> list[dict[str, str
     ]
 
 
+# 直接回答 / 缺事实时分情况回答 / 法条不涵盖关键点时不答。
+STATUSES = ("answer", "conditional", "refuse")
+
+
 def parse_reply(text: str) -> dict[str, Any] | None:
     decoder = json.JSONDecoder()
     for start in re.finditer(r"\{", text):
@@ -31,7 +37,7 @@ def parse_reply(text: str) -> dict[str, Any] | None:
             obj, _ = decoder.raw_decode(text, start.start())
         except ValueError:
             continue
-        if not isinstance(obj, dict) or not isinstance(obj.get("can_answer"), bool):
+        if not isinstance(obj, dict) or obj.get("status") not in STATUSES:
             return None
         if not isinstance(obj.get("answer"), str) or not isinstance(obj.get("citations"), list):
             return None
@@ -59,6 +65,8 @@ class Checked:
     citations: tuple[tuple[int, str, bool], ...] = ()
     # 回答正文里实际标出的编号（去重、升序）；只在列表里摘了却没在正文用到的不算。
     answer_refs: tuple[int, ...] = ()
+    # 模型说结论取决于题中没交代的事实、分情况作答（status 为 conditional）。
+    conditional: bool = False
 
 
 MIN_QUOTE_CHARS = 6
@@ -105,7 +113,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
     reason = None
     if bad:
         reason = "bad_ref"
-    elif not reply["can_answer"]:
+    elif reply["status"] == "refuse":
         reason = "model_refused"
     elif not valid:
         reason = "no_valid_citation"
@@ -122,6 +130,7 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
         tuple(reply["missing"]),
         tuple(verdicts),
         tuple(sorted(marked)),
+        reply["status"] == "conditional",
     )
 
 

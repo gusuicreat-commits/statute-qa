@@ -37,13 +37,13 @@ def test_agent_eval(
     monkeypatch.setenv("AGENT_EFFORT", "high")
     answer = json.dumps(
         {
-            "can_answer": True,
+            "status": "answer",
             "answer": "按月支付。[1]",
             "missing": [],
             "citations": [{"ref": 1, "article_id": 17, "quote": "工资应当按月支付。"}],
         }
     )
-    refuse = json.dumps({"can_answer": False, "answer": "还需要遗嘱。", "citations": [], "missing": ["遗嘱"]})
+    refuse = json.dumps({"status": "refuse", "answer": "还需要遗嘱。", "citations": [], "missing": ["遗嘱"]})
     client = FakeAgentClient(
         {
             "工资怎么付？": [

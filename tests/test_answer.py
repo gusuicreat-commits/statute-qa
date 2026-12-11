@@ -8,7 +8,7 @@ from statute_qa.data import Article
 from statute_qa.llm import Completion
 
 REPLY = {
-    "can_answer": True,
+    "status": "answer",
     "answer": "工资要按月支付[1]。",
     "citations": [{"ref": 1, "quote": "工资应当按月支付。"}],
     "missing": [],
@@ -31,7 +31,7 @@ def test_parse_first_complete_object(wrapper: str) -> None:
     assert parse_reply(wrapper.format(json.dumps(reply)) + "{}") == reply
 
 
-@pytest.mark.parametrize("text", ["", "还缺事实", '{"answer":', '{"can_answer":true}', "{} " + json.dumps(REPLY)])
+@pytest.mark.parametrize("text", ["", "还缺事实", '{"answer":', '{"status":"answer"}', "{} " + json.dumps(REPLY)])
 def test_parse_bad_json_or_incomplete_schema(text: str) -> None:
     assert parse_reply(text) is None
 
@@ -39,7 +39,7 @@ def test_parse_bad_json_or_incomplete_schema(text: str) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("can_answer", 1),
+        ("status", "yes"),
         ("answer", None),
         ("citations", {}),
         ("citations", ["引用"]),
@@ -83,7 +83,7 @@ def test_out_of_range_in_answer_and_in_citations(articles: list[Article]) -> Non
 def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Article]) -> None:
     missing = ["是否签了书面合同"]
     text = json.dumps(
-        REPLY | {"can_answer": False, "answer": "还需要知道是否签了书面合同。", "citations": [], "missing": missing}
+        REPLY | {"status": "refuse", "answer": "还需要知道是否签了书面合同。", "citations": [], "missing": missing}
     )
     client = FakeChatClient({"合同？": Completion(text, 1, 2, 0.5, False), "工资？": Completion("??", 3, 4, 1, False)})
     checked, completion = answer_question(client, "合同？", articles)
@@ -92,6 +92,15 @@ def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Art
     checked, _ = answer_question(client, "工资？", articles)
     assert checked == Checked(False, "format_error", "", (), 0, (), ())
     assert client.calls == ["合同？", "工资？"]
+
+
+def test_conditional_answer_counts_as_answered_and_keeps_missing_facts(articles: list[Article]) -> None:
+    missing = ["工资是否已经到了约定的支付日"]
+    reply = REPLY | {"status": "conditional", "answer": "如果已到支付日，应当支付[1]。", "missing": missing}
+    checked = check(reply, articles)
+    assert checked.answered and checked.reason is None and checked.conditional
+    assert checked.missing == tuple(missing)
+    assert not check(REPLY, articles).conditional
 
 
 @pytest.mark.parametrize("answer", ["应当按月支付。", "见[1][2]。", "见[2]。"])
@@ -103,7 +112,7 @@ def test_every_marked_ref_needs_a_verified_quote(articles: list[Article], answer
 
 def test_quote_not_used_in_answer_is_not_an_answer_ref(articles: list[Article]) -> None:
     reply = {
-        "can_answer": True,
+        "status": "answer",
         "answer": "按月支付[1]。",
         "citations": [{"ref": 1, "quote": "工资应当按月支付"}, {"ref": 2, "quote": "遗产由继承人继承"}],
         "missing": [],

@@ -76,6 +76,7 @@ def _evaluate_query(
         mode=args.mode,
         gold_ids=gold_ids,
         answered=checked.answered,
+        conditional=checked.conditional,
         reason=checked.reason,
         answer=checked.answer,
         valid_article_ids=[ids[ref] for ref in checked.valid_refs],
