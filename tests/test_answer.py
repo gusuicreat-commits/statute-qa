@@ -8,10 +8,10 @@ from statute_qa.data import Article
 from statute_qa.llm import Completion
 
 REPLY = {
-    "status": "answer",
     "answer": "工资要按月支付[1]。",
     "citations": [{"ref": 1, "quote": "工资应当按月支付。"}],
-    "missing": [],
+    "missing_facts": [],
+    "missing_law": [],
 }
 
 
@@ -31,7 +31,9 @@ def test_parse_first_complete_object(wrapper: str) -> None:
     assert parse_reply(wrapper.format(json.dumps(reply)) + "{}") == reply
 
 
-@pytest.mark.parametrize("text", ["", "还缺事实", '{"answer":', '{"status":"answer"}', "{} " + json.dumps(REPLY)])
+@pytest.mark.parametrize(
+    "text", ["", "还缺事实", '{"answer":', '{"answer":"见[1]。","citations":[]}', "{} " + json.dumps(REPLY)]
+)
 def test_parse_bad_json_or_incomplete_schema(text: str) -> None:
     assert parse_reply(text) is None
 
@@ -39,15 +41,16 @@ def test_parse_bad_json_or_incomplete_schema(text: str) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("status", "yes"),
         ("answer", None),
         ("citations", {}),
         ("citations", ["引用"]),
         ("citations", [{"ref": True, "quote": "原文"}]),
         ("citations", [{"ref": 1}]),
         ("citations", [{"ref": 1, "quote": 42}]),
-        ("missing", "合同"),
-        ("missing", [False]),
+        ("missing_facts", "合同"),
+        ("missing_facts", [False]),
+        ("missing_law", None),
+        ("missing_law", [1]),
     ],
 )
 def test_parse_rejects_wrong_field_types(key: str, value: object) -> None:
@@ -57,7 +60,7 @@ def test_parse_rejects_wrong_field_types(key: str, value: object) -> None:
 def test_valid_quote_across_whitespace(articles: list[Article]) -> None:
     reply = REPLY | {"citations": [{"ref": 1, "quote": "按月\t支付。 不得拖欠\n工资。"}]}
     expected = Checked(
-        True, None, str(REPLY["answer"]), (1,), 0, (), (), ((1, "按月\t支付。 不得拖欠\n工资。", True),), (1,)
+        True, None, str(REPLY["answer"]), (1,), 0, (), (), (), ((1, "按月\t支付。 不得拖欠\n工资。", True),), (1,)
     )
     assert check(reply, articles) == expected
 
@@ -81,13 +84,11 @@ def test_out_of_range_in_answer_and_in_citations(articles: list[Article]) -> Non
 
 
 def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Article]) -> None:
-    missing = ["是否签了书面合同"]
-    text = json.dumps(
-        REPLY | {"status": "refuse", "answer": "还需要知道是否签了书面合同。", "citations": [], "missing": missing}
-    )
+    missing = ["劳动合同解除的法条"]
+    text = json.dumps(REPLY | {"answer": "给出的法条不涉及合同解除。", "citations": [], "missing_law": missing})
     client = FakeChatClient({"合同？": Completion(text, 1, 2, 0.5, False), "工资？": Completion("??", 3, 4, 1, False)})
     checked, completion = answer_question(client, "合同？", articles)
-    assert checked == Checked(False, "model_refused", "还需要知道是否签了书面合同。", (), 0, (), tuple(missing))
+    assert checked == Checked(False, "model_refused", "给出的法条不涉及合同解除。", (), 0, (), (), tuple(missing))
     assert completion == client.replies["合同？"]
     checked, _ = answer_question(client, "工资？", articles)
     assert checked == Checked(False, "format_error", "", (), 0, (), ())
@@ -96,11 +97,23 @@ def test_refusal_keeps_missing_and_format_errors_do_not_retry(articles: list[Art
 
 def test_conditional_answer_counts_as_answered_and_keeps_missing_facts(articles: list[Article]) -> None:
     missing = ["工资是否已经到了约定的支付日"]
-    reply = REPLY | {"status": "conditional", "answer": "如果已到支付日，应当支付[1]。", "missing": missing}
+    reply = REPLY | {"answer": "如果已到支付日，应当支付[1]。", "missing_facts": missing}
     checked = check(reply, articles)
     assert checked.answered and checked.reason is None and checked.conditional
-    assert checked.missing == tuple(missing)
+    assert checked.missing_facts == tuple(missing)
     assert not check(REPLY, articles).conditional
+
+
+def test_missing_law_is_never_answered_even_with_verified_quotes(articles: list[Article]) -> None:
+    """模型说“现有法条判断不了合同效力”却写了有效摘录和缺的事实：缺法条优先，不算作答，分级会转交。"""
+    reply = REPLY | {
+        "answer": "现有法条没有规定未经民主议定程序的合同效力，只能说明一般规则[1]。",
+        "missing_facts": ["合同是否已经签订"],
+        "missing_law": ["未经民主议定程序订立的承包合同效力的规定"],
+    }
+    checked = check(reply, articles)
+    assert not checked.answered and checked.reason == "model_refused" and not checked.conditional
+    assert checked.valid_refs == (1,)
 
 
 @pytest.mark.parametrize("answer", ["应当按月支付。", "见[1][2]。", "见[2]。"])
@@ -112,10 +125,10 @@ def test_every_marked_ref_needs_a_verified_quote(articles: list[Article], answer
 
 def test_quote_not_used_in_answer_is_not_an_answer_ref(articles: list[Article]) -> None:
     reply = {
-        "status": "answer",
         "answer": "按月支付[1]。",
         "citations": [{"ref": 1, "quote": "工资应当按月支付"}, {"ref": 2, "quote": "遗产由继承人继承"}],
-        "missing": [],
+        "missing_facts": [],
+        "missing_law": [],
     }
     checked = check(reply, [articles[0], articles[1]])
     assert checked.answered and checked.valid_refs == (1, 2) and checked.answer_refs == (1,)

@@ -83,7 +83,8 @@ def _evaluate_query(
         answer_article_ids=list(dict.fromkeys(ids[ref] for ref in checked.answer_refs if ref in ids)),
         invalid_citations=checked.invalid_citations,
         bad_refs=checked.bad_refs,
-        missing=checked.missing,
+        missing_facts=checked.missing_facts,
+        missing_law=checked.missing_law,
         citations=[
             {"ref": ref, "article_id": article_id, "quote": quote, "valid": ok}
             for article_id, (ref, quote, ok) in zip(result.citation_article_ids, checked.citations, strict=True)

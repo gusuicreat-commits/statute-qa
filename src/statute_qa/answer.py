@@ -8,26 +8,29 @@ from .data import Article
 from .llm import ChatClient, Completion
 
 
+def missing_rule(source: str) -> str:
+    """缺事实和缺法条分两个清单填：缺法条一律不算作答，不靠模型自己贴的标签。固定流程和对照组共用。"""
+    return (
+        "依据不足时不要硬下结论，按两种情况填写：结论取决于题中没交代的事实时，分情况回答（如果……就……），"
+        "在 missing_facts 中列出需要补充的事实（例如是否签了书面合同）；"
+        f"{source}不涵盖回答问题所必需的规定时，不下结论，在回答中说明，并在 missing_law 中写明缺少哪方面的法条。"
+        "两种都不缺时，两个列表都留空。只输出一个 JSON 对象，格式示例：\n"
+    )
+
+
 def build_messages(question: str, articles: list[Article]) -> list[dict[str, str]]:
     system = (
         "你是帮普通人看法条的助手。只能依据下面给出的法条回答，不能使用自己记得的法律知识，不能编造条文。"
         "用不懂法律的人也能看懂的话作答，每个结论后用[编号]标出依据，在 citations 中逐字摘录对应法条的原文。"
-        '按情况把 status 设为三种之一：法条和题中事实都够，直接回答，设为 "answer"，missing 留空；'
-        '法条够、但结论取决于题中没交代的事实，设为 "conditional"，分情况回答（如果……就……），'
-        '在 missing 中列出需要补充的事实（例如是否签了书面合同）；给出的法条不涵盖问题的关键点，设为 "refuse"，'
-        "不下结论，在回答和 missing 中说明缺少哪方面的法条。只输出一个 JSON 对象，格式示例：\n"
-        '{"status": "answer", "answer": "……[1]。", "citations": [{"ref": 1, "quote": "从第 1 条原文里逐字摘的一句话"}],'
-        ' "missing": []}'
+        + missing_rule("给出的法条")
+        + '{"answer": "……[1]。", "citations": [{"ref": 1, "quote": "从第 1 条原文里逐字摘的一句话"}],'
+        ' "missing_facts": [], "missing_law": []}'
     )
     sources = "\n".join(f"[{n}] {a.name}\n{a.content}" for n, a in enumerate(articles, 1))
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": f"问题：{question}\n\n法条：\n{sources}"},
     ]
-
-
-# 直接回答 / 缺事实时分情况回答 / 法条不涵盖关键点时不答。
-STATUSES = ("answer", "conditional", "refuse")
 
 
 def parse_reply(text: str) -> dict[str, Any] | None:
@@ -37,7 +40,7 @@ def parse_reply(text: str) -> dict[str, Any] | None:
             obj, _ = decoder.raw_decode(text, start.start())
         except ValueError:
             continue
-        if not isinstance(obj, dict) or obj.get("status") not in STATUSES:
+        if not isinstance(obj, dict):
             return None
         if not isinstance(obj.get("answer"), str) or not isinstance(obj.get("citations"), list):
             return None
@@ -46,8 +49,9 @@ def parse_reply(text: str) -> dict[str, Any] | None:
             for c in obj["citations"]
         ):
             return None
-        if not isinstance(obj.get("missing"), list) or not all(isinstance(s, str) for s in obj["missing"]):
-            return None
+        for key in ("missing_facts", "missing_law"):
+            if not isinstance(obj.get(key), list) or not all(isinstance(s, str) for s in obj[key]):
+                return None
         return obj
     return None
 
@@ -60,13 +64,17 @@ class Checked:
     valid_refs: tuple[int, ...]
     invalid_citations: int
     bad_refs: tuple[int, ...]
-    missing: tuple[str, ...]
+    missing_facts: tuple[str, ...] = ()
+    missing_law: tuple[str, ...] = ()
     # 每条摘录：(编号, 模型摘的原文, 是否核对通过)，留给人工复核。
     citations: tuple[tuple[int, str, bool], ...] = ()
     # 回答正文里实际标出的编号（去重、升序）；只在列表里摘了却没在正文用到的不算。
     answer_refs: tuple[int, ...] = ()
-    # 模型说结论取决于题中没交代的事实、分情况作答（status 为 conditional）。
-    conditional: bool = False
+
+    @property
+    def conditional(self) -> bool:
+        """作答了，但结论取决于题中没交代的事实（分情况回答）。"""
+        return self.answered and bool(self.missing_facts)
 
 
 MIN_QUOTE_CHARS = 6
@@ -94,7 +102,7 @@ def _quoted_from(quote: str, content: str) -> bool:
 
 def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, Article]) -> Checked:
     if reply is None:
-        return Checked(False, "format_error", "", (), 0, (), ())
+        return Checked(False, "format_error", "", (), 0, ())
     refs = [int(n) for n in re.findall(r"\[(-?\d+)\]", reply["answer"])]
     sources = dict(enumerate(articles, 1)) if isinstance(articles, list) else articles
     contents = {ref: "".join(a.content.split()) for ref, a in sources.items() if ref > 0}
@@ -113,7 +121,8 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
     reason = None
     if bad:
         reason = "bad_ref"
-    elif reply["status"] == "refuse":
+    elif reply["missing_law"]:
+        # 缺回答必需的法条就不算作答，不管回答里写了多少。
         reason = "model_refused"
     elif not valid:
         reason = "no_valid_citation"
@@ -127,10 +136,10 @@ def check(reply: dict[str, Any] | None, articles: list[Article] | Mapping[int, A
         tuple(valid),
         len(reply["citations"]) - len(valid),
         bad,
-        tuple(reply["missing"]),
+        tuple(reply["missing_facts"]),
+        tuple(reply["missing_law"]),
         tuple(verdicts),
         tuple(sorted(marked)),
-        reply["status"] == "conditional",
     )
 
 

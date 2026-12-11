@@ -23,10 +23,10 @@ def tools(articles: list[Article], tmp_path: Path) -> AgentTools:
 def _reply(*citations: tuple[int, object, str], answer: str = "应当支付[1]。") -> Completion:
     text = json.dumps(
         {
-            "status": "answer",
             "answer": answer,
             "citations": [{"ref": ref, "article_id": i, "quote": quote} for ref, i, quote in citations],
-            "missing": [],
+            "missing_facts": [],
+            "missing_law": [],
         }
     )
     return Completion(text, 30, 15, 3, False)

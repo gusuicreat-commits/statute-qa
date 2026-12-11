@@ -37,7 +37,8 @@ class _AnswerRecord:
     answer_article_ids: list[int]
     invalid_citations: int
     bad_refs: tuple[int, ...]
-    missing: tuple[str, ...]
+    missing_facts: tuple[str, ...]
+    missing_law: tuple[str, ...]
     citations: list[dict[str, object]]
     prompt_tokens: int | None
     completion_tokens: int | None
@@ -98,7 +99,7 @@ def _evaluate_query(
     failed_usage: Usage | None = None
     seconds = 0.0
     if args.min_score is not None and (not hits or hits[0]["score"] < args.min_score):
-        checked = Checked(False, "low_score", "", (), 0, (), ())
+        checked = Checked(False, "low_score", "", (), 0, ())
     else:
         start = perf_counter()
         try:
@@ -109,7 +110,7 @@ def _evaluate_query(
         except (httpx.HTTPError, ValueError) as exc:
             # 中转站断连或返回内容残缺：这一题记为调用失败并拒答，不中断整次评测；耗时照实记录。
             # 回复不可用但接口报了用量（例如被截断）时上游照样计费，用量和花费照算；否则记为未知。
-            checked = Checked(False, "call_error", "", (), 0, (), ())
+            checked = Checked(False, "call_error", "", (), 0, ())
             seconds = perf_counter() - start
             failed_usage = exc.usage if isinstance(exc, BadResponse) else None
     usage: Usage | None = (
@@ -131,7 +132,8 @@ def _evaluate_query(
         answer_article_ids=[ids[n - 1] for n in checked.answer_refs if 1 <= n <= len(ids)],
         invalid_citations=checked.invalid_citations,
         bad_refs=checked.bad_refs,
-        missing=checked.missing,
+        missing_facts=checked.missing_facts,
+        missing_law=checked.missing_law,
         citations=[
             {"ref": ref, "article_id": ids[ref - 1] if 1 <= ref <= len(ids) else None, "quote": quote, "valid": ok}
             for ref, quote, ok in checked.citations
