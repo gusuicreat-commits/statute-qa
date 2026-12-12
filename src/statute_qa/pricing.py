@@ -1,9 +1,21 @@
 import argparse
 import math
 from collections.abc import Sequence
+from typing import Protocol
 
 # 一次调用接口报告的用量：输入、输出、缓存输入、推理 token；接口没报的项为 None。
 Usage = tuple[int | None, int | None, int | None, int | None]
+
+
+class PriceSource(Protocol):
+    """单价来源：评测命令的参数，或服务里配置的单价。"""
+
+    @property
+    def price_in(self) -> float | None: ...
+    @property
+    def price_out(self) -> float | None: ...
+    @property
+    def price_cached(self) -> float | None: ...
 
 
 def add_price_args(parser: argparse.ArgumentParser) -> None:
@@ -21,20 +33,21 @@ def check_price_args(parser: argparse.ArgumentParser, args: argparse.Namespace) 
         parser.error("--price-in、--price-out 和 --price-cached 必须是有限的非负数")
 
 
-def cost(usages: Sequence[Usage], args: argparse.Namespace) -> float | None:
+def cost(usages: Sequence[Usage], args: PriceSource) -> float | None:
     """逐轮算钱再相加；没给单价、任何一轮输入或输出用量未知、或缓存输入超过总输入（用量自相矛盾）时
     记为未知。缓存输入量未知的轮（接口没报，或旧缓存没存这一项）把全部输入按两种输入单价里较高的一种算，
     得到的是花费上限，用 cached_unknown 标出来。"""
-    if args.price_in is None or not usages:
+    price_in, price_out, price_cached = args.price_in, args.price_out, args.price_cached
+    if price_in is None or price_out is None or price_cached is None or not usages:
         return None
     total = 0.0
     for prompt, completion, cached, _ in usages:
         if prompt is None or completion is None or (cached is not None and cached > prompt):
             return None
         if cached is None:
-            total += prompt * max(args.price_in, args.price_cached) + completion * args.price_out
+            total += prompt * max(price_in, price_cached) + completion * price_out
         else:
-            total += (prompt - cached) * args.price_in + cached * args.price_cached + completion * args.price_out
+            total += (prompt - cached) * price_in + cached * price_cached + completion * price_out
     return total / 1e6
 
 

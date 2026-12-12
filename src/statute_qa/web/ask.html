@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>法条问答</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">法条问答</div>
+  <nav><a href="/" aria-current="page">提问</a><a href="/results">评测结果</a></nav>
+</header>
+<main>
+  <p class="lede">写下你遇到的法律问题和关键情况。回答只依据收录的法条，每条依据都附原文，可以逐条核对。</p>
+  <form id="ask">
+    <textarea id="question" name="question" maxlength="500" required aria-label="问题"
+      placeholder="例如：公司拖欠工资三个月，我可以直接辞职并要求经济补偿吗？"></textarea>
+    <div class="form-row">
+      <span class="count" id="count">0 / 500</span>
+      <button type="submit" id="submit">提问</button>
+    </div>
+  </form>
+  <div id="output" aria-live="polite"></div>
+</main>
+<footer class="note">本项目只用于学习和研究，回答可能有错，不替代律师意见。你提的问题会保存在本地记录中，用于改进效果。</footer>
+
+<script>
+const form = document.getElementById("ask");
+const input = document.getElementById("question");
+const count = document.getElementById("count");
+const button = document.getElementById("submit");
+const output = document.getElementById("output");
+
+const STATUS = {
+  answered: "已回答",
+  conditional: "分情况回答",
+  refused: "依据不足，没有作答",
+  failed: "没能给出可靠回答",
+};
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  for (const child of children) node.append(child);
+  return node;
+}
+
+function list(items) {
+  return el("ul", {}, ...items.map((item) => el("li", {}, item)));
+}
+
+// 回答里的 [1] 这类标号变成跳到对应出处的上标；没有核对通过的标号原样保留。
+function answerNode(text, refs) {
+  const node = el("p", { class: "answer" });
+  let last = 0;
+  for (const match of text.matchAll(/\[(\d+)\]/g)) {
+    node.append(text.slice(last, match.index));
+    const ref = Number(match[1]);
+    node.append(refs.has(ref) ? el("sup", {}, el("a", { href: `#src-${ref}` }, `[${ref}]`)) : match[0]);
+    last = match.index + match[0].length;
+  }
+  node.append(text.slice(last));
+  return node;
+}
+
+function seconds(value) {
+  return value == null ? "" : `${Math.round(value)} 秒`;
+}
+
+function cost(reply) {
+  if (reply.cost_usd == null) return "";
+  const upper = Object.values(reply.stages).some((s) => s.cost_upper_bound);
+  return `估算花费约 $${reply.cost_usd.toFixed(4)}${upper ? "（按上限估算）" : ""}`;
+}
+
+function render(reply) {
+  const card = el("section", { class: "card result" });
+  card.append(el("span", { class: `badge ${reply.status}` }, STATUS[reply.status]));
+
+  if (reply.status === "answered" || reply.status === "conditional") {
+    card.append(answerNode(reply.answer, new Set(reply.citations.map((c) => c.ref))));
+    if (reply.missing_facts.length) {
+      card.append(el("div", { class: "box warn" }, el("p", {}, "提问里没说清下面几点，情况不同结论可能不同："), list(reply.missing_facts)));
+    }
+  } else if (reply.status === "refused") {
+    if (reply.answer) card.append(answerNode(reply.answer, new Set(reply.citations.map((c) => c.ref))));
+    const missing = reply.missing_law.length ? reply.missing_law : ["现有法条里没找到能直接下结论的规定"];
+    card.append(el("div", { class: "box stop" }, el("p", {}, "缺少关键法条，没法下结论："), list(missing)));
+  } else {
+    card.append(el("p", {}, "这次没能生成能逐条核对出处的回答，所以没有展示，可以换种问法再试一次。"));
+  }
+
+  if (reply.citations.length) {
+    const sources = el("div", { class: "sources" }, el("h3", {}, "引用的法条"));
+    const seen = new Set();
+    for (const c of reply.citations) {
+      const attrs = seen.has(c.ref) ? {} : { id: `src-${c.ref}` };
+      seen.add(c.ref);
+      sources.append(el("div", { class: "source", ...attrs },
+        el("div", {}, el("span", { class: "ref" }, `[${c.ref}]`), el("span", { class: "law" }, c.law)),
+        el("blockquote", {}, c.quote),
+        el("details", {}, el("summary", {}, "展开本条原文"), el("div", {}, c.content)),
+      ));
+    }
+    card.append(sources);
+  }
+
+  const route = reply.route === "agent"
+    ? "深入查找：前 5 条不够，又在法条库里反复查"
+    : "快速查找：只看找到的前 5 条法条";
+  const meta = [route, `用时 ${seconds(reply.timings.total)}`, cost(reply)].filter(Boolean).join(" · ");
+  card.append(el("div", { class: "meta" }, meta));
+  output.replaceChildren(card);
+}
+
+input.addEventListener("input", () => {
+  count.textContent = `${input.value.length} / 500`;
+});
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+});
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const question = input.value.trim();
+  if (!question) {
+    output.replaceChildren(el("p", { class: "error" }, "请先写下具体问题。"));
+    input.focus();
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "查询中…";
+  output.replaceChildren(el("p", { class: "waiting" }, "正在查法条并整理回答，通常要半分钟到一分多钟，请稍等……"));
+  try {
+    const response = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    if (!response.ok) throw new Error(response.status === 422 ? "问题不能为空，也不能超过 500 字。" : `服务出错了（${response.status}），请稍后再试。`);
+    render(await response.json());
+  } catch (error) {
+    const message = error instanceof TypeError ? "暂时连不上问答服务，请稍后再试。" : error.message;
+    output.replaceChildren(el("p", { class: "error" }, message));
+  } finally {
+    button.disabled = false;
+    button.textContent = "提问";
+  }
+});
+</script>
+</body>
+</html>

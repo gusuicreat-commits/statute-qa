@@ -98,6 +98,22 @@ uv run python -m statute_qa.tier_eval --fixed runs/<answer 结果>.json --agent 
 
 结果写入 `runs/<UTC时间>-tier-<模式>-<来源文件名>.json`，逐题记录多一个 `source`（`fixed` 或 `agent`）和 `fixed_reason`（固定流程这题拒答或调用失败的原因，作答为 `null`），看得出是因为什么转交的。指标沿用前两节的定义，按每题最终采用的结果计算（例如固定流程调用失败、对照组接住的题不算进 `call_error_rate`），另报**转交率**（交给对照组的题占比）、平均输入和输出 token、用量未知的题数、花费未知的题数和花费是上限的题数。没有 `cost_upper_bound` 字段的旧版报告：缓存输入量已知的题按精确花费算，未知的题花费记为未知。`--fixed` 只收 `answer_eval` 的结果、`--agent` 只收 `agent_eval` 的结果，传反会被拒绝；两份结果配置里的 `answer_rule`（回答规则版本，由提示词里的作答规则和判定代码算出，改了任何一处就会变）必须相同，没记录版本的旧报告也会被拒绝，两种回答规则下的作答率不能混在一起算。
 
+## 问答接口和评测结果页
+
+`statute_qa.service` 起一个本地网页服务：首页提问，`/results` 看评测结果。每个问题先由便宜模型根据检索出的前 5 条法条作答（和评测里的固定流程相同，已废止的司法解释不交给模型）；便宜模型不答、没通过引用核对或调用失败时，交给强模型用 `search`/`read` 两个工具在库里自己查。这就是评测里“glm 先答的分级”。
+
+```bash
+uv sync --extra local --extra serve
+uv run python -m statute_qa.service --gpu-memory 5.5 --fixed-price 0.15 0.50 0.03 --agent-price 2 10 0.1
+```
+
+- **模型接口**：便宜模型读 `.env` 里的 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`（可选 `LLM_EFFORT`）；强模型读 `AGENT_BASE_URL`、`AGENT_API_KEY`、`AGENT_MODEL`（可选 `AGENT_EFFORT`），三项不全就不转交，便宜模型不答时直接返回不答。价格参数是每百万输入、输出、缓存输入 token 的美元单价，不给就不估算花费。
+- **检索配置**：默认 0.6B 向量模型 + 4B 重排模型（测试集前 10 条命中 75.97%），在 8 GB 显存的 RTX 5070 上用 `--gpu-memory 5.5` 把重排模型的一部分层放在内存里，两个模型常驻，不用每题重新加载。评测里最好的 4B 向量 + 4B 重排（79.08%）要两个 4B 模型，8 GB 显存放不下，评测时是先用完向量模型再加载重排模型，服务里每题都这样换一遍太慢，所以不用。16 GB 内存的 Mac 加载 4B 重排模型会内存不够、频繁换页，只能用 `--reranker 0.6b`（69.87%）。
+- **强模型在另一台电脑上才连得到时**：比如强模型走的是笔记本上的本地代理，而服务跑在带显卡的电脑上，可以用 SSH 同时转发两个端口：`ssh -L 8000:127.0.0.1:8000 -R <代理端口>:127.0.0.1:<代理端口> <显卡电脑>`，在显卡电脑上起服务，再在笔记本上打开 `http://127.0.0.1:8000`。
+- **接口**：`POST /api/ask`，请求体 `{"question": "..."}`（去掉首尾空白后 1～500 字，否则返回 422）。返回 `status`（`answered` 已回答、`conditional` 分情况回答、`refused` 缺核心法条不答、`failed` 没给出合格回答）、`route`（`fixed` 或 `agent`）、`answer`、`missing_facts`、`missing_law`、`citations`（只含核对通过的摘录，带法条名和全文）、`candidates`（检索出的前 5 条）、各段耗时、各段用量和估算花费、`answer_rule`。本地模型一次只处理一个问题，同时来的请求排队。
+- **日志**：每个请求在 `logs/requests.jsonl` 追加一行，记录问题原文、状态、转交情况、耗时和花费，不记回答正文。提问可能含个人信息，`logs/` 不入库；试用记录要公开前先去掉身份信息。
+- **评测结果页**：读 `results/summary.json`。它由 `uv run python -m statute_qa.summary` 按 [`results/manifest.json`](results/manifest.json) 列出的评测报告生成，每行记下来源报告的文件名和 sha256（`runs/` 不入库，凭这两项对得上是哪次运行）。同一张回答表里的报告回答规则版本必须相同，不同就报错。页面上的数字都是测试集 308 题；第二、三步的候选法条来自 4B 向量 + 4B 重排，比服务实际用的检索前 10 条命中高约 3 个百分点，页面上写明了。
+
 ## 当前结果（阶段 1）
 
 在 STARD 官方验证集的 308 题上做最终测试（`--split test`），单次运行：

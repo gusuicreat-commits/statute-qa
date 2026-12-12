@@ -1,0 +1,89 @@
+"""把 results/manifest.json 列出的评测报告汇总成 results/summary.json，供评测结果页展示。
+
+runs/ 不入库，汇总里记下每份报告的文件名和 sha256，看得出数字来自哪次运行。"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+METRICS = {
+    "retrieval": ("recall@10", "recall@50", "mrr@10"),
+    "answer": (
+        "answer_rate",
+        "conditional_answer_rate",
+        "valid_citation_rate",
+        "answered_gold_hit_rate",
+        "handoff_rate",
+        "mean_cost",
+        "cost_upper_bound_queries",
+        "mean_seconds",
+        "p95_seconds",
+    ),
+}
+
+
+def _load(root: Path, name: str) -> tuple[dict[str, Any], dict[str, str]]:
+    path = root / name
+    raw = path.read_bytes()
+    return json.loads(raw), {"file": name, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _answer_rule(report: dict[str, Any]) -> str | None:
+    config = report["config"]
+    # 分级报告的规则版本记在两段各自的配置里，合并时已校验一致。
+    rule = config.get("answer_rule") or config.get("fixed_config", {}).get("answer_rule")
+    return rule if isinstance(rule, str) else None
+
+
+def _row(root: Path, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
+    report, source = _load(root, spec["run"])
+    metrics = report["metrics"]
+    row: dict[str, Any] = {
+        "label": spec["label"],
+        "used": spec.get("used", False),
+        "metrics": {k: metrics.get(k) for k in METRICS[kind]},
+        "sources": [source],
+    }
+    if kind == "answer":
+        answered = [q for q in report["queries"] if q["answered"]]
+        row["gold_answered"] = sum(bool(set(q["answer_article_ids"]) & set(q["gold_ids"])) for q in answered)
+        row["num_queries"] = metrics["num_queries"]
+        row["answer_rule"] = _answer_rule(report)
+        if "no_gold_run" in spec:
+            no_gold, no_gold_source = _load(root, spec["no_gold_run"])
+            if _answer_rule(no_gold) != row["answer_rule"]:
+                raise SystemExit(f"{spec['label']}：正常提问和去掉标准答案的两份报告回答规则版本不同")
+            row["no_gold_answer_rate"] = no_gold["metrics"]["answer_rate"]
+            row["sources"].append(no_gold_source)
+    return row
+
+
+def build(manifest: dict[str, Any], root: Path) -> dict[str, Any]:
+    sections = []
+    for section in manifest["sections"]:
+        kind = section["kind"]
+        if kind not in METRICS:
+            raise SystemExit(f"不认识的汇总类型 {kind}")
+        rows = [_row(root, kind, spec) for spec in section["rows"]]
+        if kind == "answer" and len({r["answer_rule"] for r in rows}) != 1:
+            # 同一张表里的作答率必须是同一套回答规则算出来的。
+            raise SystemExit(f"「{section['title']}」里的报告回答规则版本不一致")
+        sections.append({k: v for k, v in section.items() if k != "rows"} | {"rows": rows})
+    return {"sections": sections}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="汇总评测报告，供评测结果页展示")
+    parser.add_argument("--manifest", type=Path, default=Path("results/manifest.json"))
+    parser.add_argument("--out", type=Path, default=Path("results/summary.json"))
+    parser.add_argument("--root", type=Path, default=Path("."), help="报告路径相对的目录，默认仓库根目录")
+    args = parser.parse_args(argv)
+    summary = build(json.loads(args.manifest.read_text(encoding="utf-8")), args.root)
+    args.out.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(args.out)
+
+
+if __name__ == "__main__":
+    main()

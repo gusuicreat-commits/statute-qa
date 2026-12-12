@@ -1,0 +1,321 @@
+{
+ "sections": [
+  {
+   "id": "retrieval",
+   "kind": "retrieval",
+   "title": "第一步：找法条",
+   "note": "从 55,348 条法条中找相关条文，“命中”指标准答案法条排进了前 N 条。提问页选用“小模型搜 + 大模型重新排序”而不是最后一行，因为两个大模型同时放不进运行服务的 8GB 显卡。",
+   "rows": [
+    {
+     "label": "只按关键词搜",
+     "used": false,
+     "metrics": {
+      "recall@10": 0.40408936301793447,
+      "recall@50": 0.5629947433518863,
+      "mrr@10": 0.3365156668728097
+     },
+     "sources": [
+      {
+       "file": "runs/20261208T083608.378726Z-bm25-test.json",
+       "sha256": "f7e939567d6a897b166e255b82a1879e3d7a6a9b4258a0d40b0d6ecc48b12aa0"
+      }
+     ]
+    },
+    {
+     "label": "按意思搜（小模型）",
+     "used": false,
+     "metrics": {
+      "recall@10": 0.6280380333951763,
+      "recall@50": 0.8124845392702535,
+      "mrr@10": 0.5422902494331066
+     },
+     "sources": [
+      {
+       "file": "runs/5070/20261208T185115.659238Z-dense-test.json",
+       "sha256": "62b85ed19853cebb98bde9a18d91bd3802a5dd9407cd50362750549b77e7ea67"
+      }
+     ]
+    },
+    {
+     "label": "按意思搜（大模型）",
+     "used": false,
+     "metrics": {
+      "recall@10": 0.7248995052566481,
+      "recall@50": 0.8801020408163265,
+      "mrr@10": 0.6075190682333539
+     },
+     "sources": [
+      {
+       "file": "runs/5070/20261208T184052.383530Z-dense-test.json",
+       "sha256": "e7ffe4bb9e374693ecf92fc413a5517d4a93fc50b2fa2fd6ce27107cb6afeef4"
+      }
+     ]
+    },
+    {
+     "label": "关键词和按意思搜简单合并（小模型）",
+     "used": false,
+     "metrics": {
+      "recall@10": 0.5785791589363019,
+      "recall@50": 0.7790120593692023,
+      "mrr@10": 0.4666177076891363
+     },
+     "sources": [
+      {
+       "file": "runs/20261208T083606.488328Z-hybrid-test.json",
+       "sha256": "e31cda2bb30976489dd5dcfb0bab41c5e7be4fe7cbdfd8487c5553e953ddc658"
+      }
+     ]
+    },
+    {
+     "label": "小模型搜 + 大模型重新排序",
+     "used": true,
+     "metrics": {
+      "recall@10": 0.7597479901051329,
+      "recall@50": 0.8354823747680891,
+      "mrr@10": 0.6408111729540301
+     },
+     "sources": [
+      {
+       "file": "runs/5070/20261209T051050.325098Z-rerank-test.json",
+       "sha256": "58ed756f8f86134168f83906c261fec2c57fd5037e9079eba96a3a8c672d6aa6"
+      }
+     ]
+    },
+    {
+     "label": "大模型搜 + 大模型重新排序",
+     "used": false,
+     "metrics": {
+      "recall@10": 0.7907544836116265,
+      "recall@50": 0.895091218305504,
+      "mrr@10": 0.6505192228406513
+     },
+     "sources": [
+      {
+       "file": "runs/5070/20261209T055024.029675Z-rerank-test.json",
+       "sha256": "9225879b6a44cc3a21ea42797673a680c5d586af3972d24704c3ae059285563a"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "answer",
+   "kind": "answer",
+   "title": "第二步：带出处回答",
+   "note": "候选法条来自“大模型搜 + 大模型重新排序”。缺事实时分情况回答也算作答，缺得出核心结论必需的法条才不答；各项比例都以 308 题为分母。“缺标准法条仍作答”是把标准法条从库里拿掉后再问：抽查 30 道仍作答的题，20 题结论一致，9 题方向对但条件有出入，1 题不对，所以它不等于乱答率。",
+   "rows": [
+    {
+     "label": "便宜模型，只看给它的 5 条",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.564935064935065,
+      "conditional_answer_rate": 0.17207792207792208,
+      "valid_citation_rate": 0.9335106382978723,
+      "answered_gold_hit_rate": 0.8390804597701149,
+      "handoff_rate": null,
+      "mean_cost": 0.00035269165584415587,
+      "cost_upper_bound_queries": 3,
+      "mean_seconds": 16.153643424145336,
+      "p95_seconds": 29.816082291014027
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T082633.883392Z-answer-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "03903b1f7766b4057a491feaa1eac1b0d0d8b49f1409c17238a08ceecee92ee1"
+      },
+      {
+       "file": "runs/20261211T092934.291695Z-answer-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "9b4cea02da2fcf1a3ffc436c063e7f0d93cc3113c992c249e51ef55a9447d252"
+      }
+     ],
+     "gold_answered": 146,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.33116883116883117
+    },
+    {
+     "label": "强模型，只看给它的 5 条",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.7207792207792207,
+      "conditional_answer_rate": 0.32792207792207795,
+      "valid_citation_rate": 0.9988545246277205,
+      "answered_gold_hit_rate": 0.8108108108108109,
+      "handoff_rate": null,
+      "mean_cost": 0.010600106493506492,
+      "cost_upper_bound_queries": 0,
+      "mean_seconds": 15.970164238241487,
+      "p95_seconds": 27.653929916996276
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T071521.554573Z-answer-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "cab6b66475edf94005f27fb4f174d8b6ae68758ab30e1fd74070390a0218bd4c"
+      },
+      {
+       "file": "runs/20261211T073947.891674Z-answer-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "b631e367cb26bff6efc0b2521221c9d0cc3238cf7ad5f798a73eadc69f5db2bb"
+      }
+     ],
+     "gold_answered": 180,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.39285714285714285
+    },
+    {
+     "label": "便宜模型，自己在库里查",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.6136363636363636,
+      "conditional_answer_rate": 0.18831168831168832,
+      "valid_citation_rate": 0.960431654676259,
+      "answered_gold_hit_rate": 0.8148148148148148,
+      "handoff_rate": null,
+      "mean_cost": 0.0010402543181818181,
+      "cost_upper_bound_queries": 1,
+      "mean_seconds": 28.34406744680264,
+      "p95_seconds": 46.61520445893984
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T125901.069622Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "23a28f44ec6ff932978b73b042260779bf44b7bd0193b3c506c1cc1f7bbff466"
+      },
+      {
+       "file": "runs/20261211T142934.819791Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "a36239c80ecab44af9aba583d8492d116ef281c117adbd8caa5a12c4f5ceb16e"
+      }
+     ],
+     "gold_answered": 154,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.36038961038961037
+    },
+    {
+     "label": "强模型，自己在库里查",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.9448051948051948,
+      "conditional_answer_rate": 0.5162337662337663,
+      "valid_citation_rate": 0.9985964912280701,
+      "answered_gold_hit_rate": 0.8281786941580757,
+      "handoff_rate": null,
+      "mean_cost": 0.03536806493506493,
+      "cost_upper_bound_queries": 0,
+      "mean_seconds": 31.349204922053552,
+      "p95_seconds": 61.09661358399899
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T081109.572097Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "41f8ba8f36e5fd4241cb646c2e1b192aaeb0a700f9372c9b89d24e1c3afac752"
+      },
+      {
+       "file": "runs/20261211T081910.068049Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "f25c463f418e0b992ecb7796dcbc35e85be1fc3055f13e68d8ca5bedbd72481d"
+      }
+     ],
+     "gold_answered": 241,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.45454545454545453
+    }
+   ]
+  },
+  {
+   "id": "tier",
+   "kind": "answer",
+   "title": "第三步：先便宜后贵",
+   "note": "便宜模型先按前 5 条作答，答不了再交给强模型自己查库。提问页选用第二行：作答率和引用到标准法条的题数与全用强模型相当，每题花费接近减半。这组对比的候选法条也来自“大模型搜 + 大模型重新排序”；提问页用小模型搜，前 10 条命中低约 3 个百分点，实际效果会略低于表里的数字。",
+   "rows": [
+    {
+     "label": "全部交给强模型自己查",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.9448051948051948,
+      "conditional_answer_rate": 0.5162337662337663,
+      "valid_citation_rate": 0.9985964912280701,
+      "answered_gold_hit_rate": 0.8281786941580757,
+      "handoff_rate": null,
+      "mean_cost": 0.03536806493506493,
+      "cost_upper_bound_queries": 0,
+      "mean_seconds": 31.349204922053552,
+      "p95_seconds": 61.09661358399899
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T081109.572097Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "41f8ba8f36e5fd4241cb646c2e1b192aaeb0a700f9372c9b89d24e1c3afac752"
+      },
+      {
+       "file": "runs/20261211T081910.068049Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "f25c463f418e0b992ecb7796dcbc35e85be1fc3055f13e68d8ca5bedbd72481d"
+      }
+     ],
+     "gold_answered": 241,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.45454545454545453
+    },
+    {
+     "label": "便宜模型先答，答不了交给强模型",
+     "used": true,
+     "metrics": {
+      "answer_rate": 0.9642857142857143,
+      "conditional_answer_rate": 0.4675324675324675,
+      "valid_citation_rate": 0.9977661950856291,
+      "answered_gold_hit_rate": 0.8215488215488216,
+      "handoff_rate": 0.43506493506493504,
+      "mean_cost": 0.018457699448051947,
+      "cost_upper_bound_queries": 3,
+      "mean_seconds": 32.046618678301925,
+      "p95_seconds": 76.5840549179702
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T112616.335881Z-tier-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "daccd49c0ad2c41a78f0a80a79526b64987368688282ea35611ff6acecf38e27"
+      },
+      {
+       "file": "runs/20261211T112616.535989Z-tier-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "da53cbb5c73c500eb55b4920f1bc2eb95560c157c79e028c01b5046b59387804"
+      }
+     ],
+     "gold_answered": 244,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.5746753246753247
+    },
+    {
+     "label": "强模型先答，答不了再交给它自己查",
+     "used": false,
+     "metrics": {
+      "answer_rate": 0.9512987012987013,
+      "conditional_answer_rate": 0.5097402597402597,
+      "valid_citation_rate": 0.9990942028985508,
+      "answered_gold_hit_rate": 0.7815699658703071,
+      "handoff_rate": 0.2792207792207792,
+      "mean_cost": 0.024157114285714286,
+      "cost_upper_bound_queries": 0,
+      "mean_seconds": 26.993797100382587,
+      "p95_seconds": 74.39884704095311
+     },
+     "sources": [
+      {
+       "file": "runs/20261211T112616.437808Z-tier-normal-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "b4c7f031482de4c7474dd63138a7aa488623e31442a55fccb51bed2eac3df977"
+      },
+      {
+       "file": "runs/20261211T112616.643958Z-tier-no-gold-20261209T055024.029675Z-rerank-test.json",
+       "sha256": "c283158366d4a34e028c0a2bbfdb8e8af36234bcbfd2ceed340a864bfe2a920e"
+      }
+     ],
+     "gold_answered": 229,
+     "num_queries": 308,
+     "answer_rule": "f8a67b93b444",
+     "no_gold_answer_rate": 0.551948051948052
+    }
+   ]
+  }
+ ]
+}
