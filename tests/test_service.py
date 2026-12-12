@@ -261,3 +261,24 @@ def test_pages_respond_while_a_question_is_running(corpus: list[Article], tmp_pa
         fixed.release.set()
         worker.join(5)
     assert answers == [200]
+
+
+def test_too_many_pending_questions_get_503(corpus: list[Article], tmp_path: Path) -> None:
+    reply = _reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}])
+    fixed = BlockingClient({"工资？": reply})
+    client = TestClient(create_app(_pipeline(corpus, tmp_path, fixed), tmp_path / "summary.json", max_pending=1))
+    answers: list[int] = []
+    worker = threading.Thread(
+        target=lambda: answers.append(client.post("/api/ask", json={"question": "工资？"}).status_code)
+    )
+    worker.start()
+    try:
+        assert fixed.entered.wait(5)
+        busy = client.post("/api/ask", json={"question": "工资？"})
+        assert busy.status_code == 503 and "稍后" in busy.json()["detail"]
+    finally:
+        fixed.release.set()
+        worker.join(5)
+    assert answers == [200]
+    # 前一个答完后名额释放，新的问题照常处理。
+    assert client.post("/api/ask", json={"question": "工资？"}).status_code == 200

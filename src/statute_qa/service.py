@@ -1,10 +1,10 @@
 """问答接口和评测结果页：便宜模型按前 5 条候选先答，答不了的交给强模型自己查（和评测里的分级一致）。"""
 
 import argparse
+import asyncio
 import json
 import math
 import os
-import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
@@ -31,6 +32,8 @@ from .retrieve.base import Retriever
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_QUESTION_CHARS = 500
+# 正在处理加排队的问答上限；再多就直接请对方稍后再试，不让等待的请求占满工作线程。
+MAX_PENDING = 5
 
 
 @dataclass(frozen=True)
@@ -112,8 +115,6 @@ class Pipeline:
         self.top = top
         self.depth = depth
         self.log_path = log_path
-        # 检索和重排模型在同一张显卡上，一次只处理一个问题；其他请求在这里排队。
-        self._lock = threading.Lock()
 
     def _candidates(self, question: str) -> list[Article]:
         (hits,) = self.retriever.search_batch([question], self.depth)
@@ -132,10 +133,6 @@ class Pipeline:
         return checked, *_billable([completion], False, None)
 
     def ask(self, question: str) -> dict[str, Any]:
-        with self._lock:
-            return self._ask(question)
-
-    def _ask(self, question: str) -> dict[str, Any]:
         started = perf_counter()
         candidates = self._candidates(question)
         timings: dict[str, float | None] = {"retrieve": perf_counter() - started, "fixed": None, "agent": None}
@@ -206,14 +203,25 @@ class AskRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS)]
 
 
-def create_app(pipeline: Pipeline, summary_path: Path) -> FastAPI:
+def create_app(pipeline: Pipeline, summary_path: Path, max_pending: int = MAX_PENDING) -> FastAPI:
     app = FastAPI(title="法条问答")
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    # 检索和重排模型在同一张显卡上，一次只处理一个问题。排队在事件循环里等，轮到了才占一个工作线程，
+    # 所以问答再多，首页和评测结果也照常响应。
+    turn = asyncio.Lock()
+    pending = 0
 
-    # 普通函数路由由 FastAPI 放到工作线程里跑，问答进行时网页和评测结果照常响应；问答本身在 Pipeline 里排队。
     @app.post("/api/ask")
-    def ask(request: AskRequest) -> dict[str, Any]:
-        return pipeline.ask(request.question)
+    async def ask(request: AskRequest) -> dict[str, Any]:
+        nonlocal pending
+        if pending >= max_pending:
+            raise HTTPException(status_code=503, detail="排队的问题太多，请稍后再试")
+        pending += 1
+        try:
+            async with turn:
+                return await run_in_threadpool(pipeline.ask, request.question)
+        finally:
+            pending -= 1
 
     @app.get("/api/results")
     def results() -> Any:
@@ -238,7 +246,6 @@ def _prices(values: list[float] | None) -> Prices | None:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="启动法条问答接口和评测结果页")
-    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--model", default="0.6b", help="向量模型大小，0.6b 或 4b")
     parser.add_argument("--reranker", default="4b", help="重排模型大小，0.6b 或 4b")
@@ -284,7 +291,8 @@ def main(argv: list[str] | None = None) -> None:
 
     import uvicorn
 
-    uvicorn.run(create_app(pipeline, args.summary), host=args.host, port=args.port)
+    # 只监听本机：接口用的是服务主人的模型额度，别的电脑要用就走 SSH 端口转发。
+    uvicorn.run(create_app(pipeline, args.summary), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

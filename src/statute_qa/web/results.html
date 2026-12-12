@@ -38,7 +38,7 @@ const COLUMNS = {
     ["作答率", (r) => pct(r.metrics.answer_rate)],
     ["分情况回答", (r) => pct(r.metrics.conditional_answer_rate)],
     ["引用到标准法条", (r) => `${r.gold_answered} / ${r.num_queries}`],
-    ["引用原文核对通过", (r) => pct(r.metrics.valid_citation_rate)],
+    ["引用核对通过（按引用条数）", (r) => pct(r.metrics.valid_citation_rate)],
     ["转交强模型", (r) => pct(r.metrics.handoff_rate), (rows) => rows.some((r) => r.metrics.handoff_rate != null)],
     ["缺标准法条仍作答", (r) => pct(r.no_gold_answer_rate)],
     ["每题花费", (r) => usd(r.metrics.mean_cost, r)],

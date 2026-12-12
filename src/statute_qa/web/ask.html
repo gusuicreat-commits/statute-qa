@@ -120,14 +120,18 @@ input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
 });
 
+let busy = false;
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (busy) return;
   const question = input.value.trim();
   if (!question) {
     output.replaceChildren(el("p", { class: "error" }, "请先写下具体问题。"));
     input.focus();
     return;
   }
+  busy = true;
   button.disabled = true;
   button.textContent = "查询中…";
   output.replaceChildren(el("p", { class: "waiting" }, "正在查法条并整理回答，通常要半分钟到一分多钟，请稍等……"));
@@ -137,12 +141,16 @@ form.addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question }),
     });
-    if (!response.ok) throw new Error(response.status === 422 ? "问题不能为空，也不能超过 500 字。" : `服务出错了（${response.status}），请稍后再试。`);
+    if (!response.ok) {
+      const messages = { 422: "问题不能为空，也不能超过 500 字。", 503: "现在排队的问题太多，请过一两分钟再试。" };
+      throw new Error(messages[response.status] ?? `服务出错了（${response.status}），请稍后再试。`);
+    }
     render(await response.json());
   } catch (error) {
     const message = error instanceof TypeError ? "暂时连不上问答服务，请稍后再试。" : error.message;
     output.replaceChildren(el("p", { class: "error" }, message));
   } finally {
+    busy = false;
     button.disabled = false;
     button.textContent = "提问";
   }
