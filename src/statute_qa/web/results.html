@@ -31,8 +31,8 @@ const usd = (v, row) => (v == null ? "—" : `$${v.toFixed(4)}${row.metrics.cost
 
 const COLUMNS = {
   retrieval: [
-    ["前 10 条命中标准法条", (r) => pct(r.metrics["recall@10"])],
-    ["前 50 条命中", (r) => pct(r.metrics["recall@50"])],
+    ["前 10 条找回的标准法条占比", (r) => pct(r.metrics["recall@10"])],
+    ["前 50 条找回占比", (r) => pct(r.metrics["recall@50"])],
   ],
   answer: [
     ["作答率", (r) => pct(r.metrics.answer_rate)],

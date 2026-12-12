@@ -17,7 +17,6 @@ from typing import Annotated, Any
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -228,20 +227,25 @@ def create_app(pipeline: Pipeline, summary_path: Path, max_pending: int = MAX_PE
     @app.post("/api/ask")
     async def ask(request: Request) -> dict[str, Any]:
         nonlocal pending
-        # 先看队列、边收边数字节，再解析：排满了或请求体超长时不把整个请求体读进内存。
+        # 只收 JSON：别的网站的网页跨站发 JSON 要先经过浏览器预检，这里不放行，
+        # 它就没法用表单或纯文本请求绕过来花服务主人的额度。
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(status_code=415, detail="请求体要用 JSON")
+        # 边收边数字节，超长就不往内存里读了；收完、校验通过才算进问答队列，
+        # 卡在上传一半的连接占不住排队名额。
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="请求太大")
+        try:
+            question = AskRequest.model_validate_json(bytes(body)).question
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="问题不能为空，也不能超过 500 字") from None
         if pending >= max_pending:
             raise HTTPException(status_code=503, detail="排队的问题太多，请稍后再试")
         pending += 1
         try:
-            body = bytearray()
-            async for chunk in request.stream():
-                body += chunk
-                if len(body) > MAX_BODY_BYTES:
-                    raise HTTPException(status_code=413, detail="请求太大")
-            try:
-                question = AskRequest.model_validate_json(bytes(body)).question
-            except ValidationError as exc:
-                raise RequestValidationError(exc.errors()) from None
             async with turn:
                 return await run_in_threadpool(pipeline.ask, question)
         finally:
@@ -311,6 +315,9 @@ def main(argv: list[str] | None = None) -> None:
         agent = Stage(client, os.environ.get("AGENT_EFFORT") or None, _prices(args.agent_price))
         tools = AgentTools(bm25, articles)
     pipeline = Pipeline(articles, retriever, fixed, agent, tools, log_path=args.log)
+    # 先查一次，把向量和重排模型装进显卡：不预热的话第一位提问的人要多等四五分钟装模型（5070 实测）。
+    print("正在加载检索模型……", flush=True)
+    retriever.search_batch(["劳动合同解除"], 1)
 
     import uvicorn
 

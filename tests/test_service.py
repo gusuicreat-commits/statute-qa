@@ -272,7 +272,14 @@ def test_oversized_body_is_rejected_before_parsing(corpus: list[Article], tmp_pa
     padded = json.dumps({"question": "工资？", "extra": "x" * 9000})
     response = client.post("/api/ask", content=padded, headers={"Content-Type": "application/json"})
     assert response.status_code == 413
-    assert client.post("/api/ask", content="不是 JSON").status_code == 422
+    assert client.post("/api/ask", content="不是 JSON").status_code == 415
+    as_json = {"Content-Type": "application/json"}
+    assert client.post("/api/ask", content="不是 JSON", headers=as_json).status_code == 422
+    # 不是合法 UTF-8 的请求体也只回 422，不能变成 500。
+    assert client.post("/api/ask", content=b'{"question": "\xff"}', headers=as_json).status_code == 422
+    # 跨站网页能直接发的纯文本请求，即使内容是合法 JSON 也不收。
+    plain = {"Content-Type": "text/plain"}
+    assert client.post("/api/ask", content='{"question": "工资？"}', headers=plain).status_code == 415
 
 
 def test_only_local_host_names_are_accepted(corpus: list[Article], tmp_path: Path) -> None:
