@@ -3,7 +3,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from time import sleep
+from time import perf_counter, sleep
 
 import httpx
 import pytest
@@ -187,6 +187,19 @@ def test_slow_drip_reply_is_cut_off_by_total_deadline() -> None:
     client = HttpChatClient("https://test.invalid", "k", "fake", timeout=0.05, transport=transport)
     with pytest.raises(httpx.ReadTimeout):
         client.complete(MESSAGES)
+
+
+def test_slow_headers_are_cut_off_by_total_deadline() -> None:
+    # 上游迟迟不回响应头时，到总时长就放弃，不等到读超时。
+    def handle(request: httpx.Request) -> httpx.Response:
+        sleep(0.5)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "答"}}]})
+
+    client = HttpChatClient("https://test.invalid", "k", "fake", timeout=0.05, transport=httpx.MockTransport(handle))
+    start = perf_counter()
+    with pytest.raises(httpx.ReadTimeout):
+        client.complete(MESSAGES)
+    assert perf_counter() - start < 0.3
 
 
 def test_http_reply_without_usage() -> None:

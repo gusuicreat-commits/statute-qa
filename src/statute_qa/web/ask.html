@@ -142,7 +142,7 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify({ question }),
     });
     if (!response.ok) {
-      const messages = { 422: "问题不能为空，也不能超过 500 字。", 503: "现在排队的问题太多，请过一两分钟再试。" };
+      const messages = { 413: "问题不能为空，也不能超过 500 字。", 422: "问题不能为空，也不能超过 500 字。", 503: "现在排队的问题太多，请过一两分钟再试。" };
       throw new Error(messages[response.status] ?? `服务出错了（${response.status}），请稍后再试。`);
     }
     render(await response.json());

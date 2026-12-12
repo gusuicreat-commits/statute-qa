@@ -2,7 +2,6 @@ import json
 import os
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -110,7 +109,6 @@ def test_fixed_answer_skips_repealed_and_logs_without_answer(corpus: list[Articl
         "completion_tokens": 20,
         "cost_usd": pytest.approx(138e-6),
         "cost_upper_bound": False,
-        "cache_hits": 0,
         "status": "answered",
     }
     assert result["timings"]["agent"] is None and result["answer_rule"] == ANSWER_RULE
@@ -196,23 +194,6 @@ def test_agent_timeout_after_a_round_makes_cost_unknown(corpus: list[Article], t
     assert result["cost_usd"] is None
 
 
-def test_local_cache_hits_cost_nothing(corpus: list[Article], tmp_path: Path) -> None:
-    reply = replace(_reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}]), cached=True)
-    result = _pipeline(corpus, tmp_path, FakeChatClient({"工资？": reply})).ask("工资？")
-    assert result["stages"]["fixed"] | {"status": None} == {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "cost_usd": 0.0,
-        "cost_upper_bound": False,
-        "cache_hits": 1,
-        "status": None,
-    }
-    assert result["cost_usd"] == 0.0
-    # 没配单价时，全部命中缓存的花费仍是确定的 0。
-    unpriced = Pipeline(corpus, FixedOrder([17]), Stage(FakeChatClient({"工资？": reply})))
-    assert unpriced.ask("工资？")["cost_usd"] == 0.0
-
-
 def test_agent_stage_needs_tools(corpus: list[Article], tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         Pipeline(corpus, FixedOrder([17]), Stage(FakeChatClient({})), Stage(FakeAgentClient({})))
@@ -282,6 +263,16 @@ def test_pages_respond_while_a_question_is_running(corpus: list[Article], tmp_pa
         fixed.release.set()
         worker.join(5)
     assert answers == [200]
+
+
+def test_oversized_body_is_rejected_before_parsing(corpus: list[Article], tmp_path: Path) -> None:
+    client = TestClient(
+        create_app(_pipeline(corpus, tmp_path, FakeChatClient({})), tmp_path / "s.json"), base_url="http://127.0.0.1"
+    )
+    padded = json.dumps({"question": "工资？", "extra": "x" * 9000})
+    response = client.post("/api/ask", content=padded, headers={"Content-Type": "application/json"})
+    assert response.status_code == 413
+    assert client.post("/api/ask", content="不是 JSON").status_code == 422
 
 
 def test_only_local_host_names_are_accepted(corpus: list[Article], tmp_path: Path) -> None:

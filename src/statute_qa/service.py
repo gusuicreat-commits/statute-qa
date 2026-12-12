@@ -15,25 +15,28 @@ from time import perf_counter
 from typing import Annotated, Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, ValidationError
 
 from .agent import AgentTools
 from .agent import answer_question as agent_answer
 from .answer import ANSWER_RULE, Checked
 from .answer import answer_question as fixed_answer
 from .data import Article, load_corpus
-from .llm import BadResponse, ChatClient, Completion, client_from_env, load_env
+from .llm import BadResponse, ChatClient, Completion, http_client_from_env, load_env
 from .pricing import Usage, cached_unknown, cost
 from .repealed import is_repealed
 from .retrieve.base import Retriever
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_QUESTION_CHARS = 500
+# 请求体上限：500 个汉字即使全部写成 \uXXXX 转义也只有约 3KB，超过就不往内存里读了。
+MAX_BODY_BYTES = 8 * 1024
 # 正在处理加排队的问答上限；再多就直接请对方稍后再试，不让等待的请求占满工作线程。
 MAX_PENDING = 5
 
@@ -57,19 +60,15 @@ class Stage:
 _UNKNOWN: Usage = (None, None, None, None)
 
 
-def _billable(completions: Sequence[Completion], failed: bool, failed_usage: Usage | None) -> tuple[list[Usage], int]:
-    """这次请求真正发给服务商的各轮用量，和本地缓存命中的轮数。
-
-    缓存命中的轮没有调用服务商，不算这次的花费；失败的那一轮也发出去了，接口没报用量时记为未知，
+def _billable(completions: Sequence[Completion], failed: bool, failed_usage: Usage | None) -> list[Usage]:
+    """这次请求发给服务商的各轮用量。失败的那一轮也发出去了，接口没报用量时记为未知，
     整段花费随之未知（和 agent_eval 的口径一致）。"""
     usages: list[Usage] = [
-        (c.prompt_tokens, c.completion_tokens, c.cached_prompt_tokens, c.reasoning_tokens)
-        for c in completions
-        if not c.cached
+        (c.prompt_tokens, c.completion_tokens, c.cached_prompt_tokens, c.reasoning_tokens) for c in completions
     ]
     if failed:
         usages.append(failed_usage or _UNKNOWN)
-    return usages, sum(c.cached for c in completions)
+    return usages
 
 
 def _status(checked: Checked) -> str:
@@ -83,14 +82,13 @@ def _total(values: list[int | None]) -> int | None:
     return None if None in values else sum(v for v in values if v is not None)
 
 
-def _spend(usages: list[Usage], cache_hits: int, prices: Prices | None) -> dict[str, Any]:
-    """一段的用量和估算花费；全部命中本地缓存则花费为 0，否则任何一轮用量未知或没配单价则花费未知。"""
+def _spend(usages: list[Usage], prices: Prices | None) -> dict[str, Any]:
+    """一段的用量和估算花费；任何一轮用量未知或没配单价则花费未知。"""
     return {
         "prompt_tokens": _total([u[0] for u in usages]),
         "completion_tokens": _total([u[1] for u in usages]),
-        "cost_usd": 0.0 if not usages else None if prices is None else cost(usages, prices),
+        "cost_usd": None if prices is None else cost(usages, prices),
         "cost_upper_bound": cached_unknown(usages),
-        "cache_hits": cache_hits,
     }
 
 
@@ -127,15 +125,15 @@ class Pipeline:
         current = [self.articles[h.article_id] for h in hits if not is_repealed(self.articles[h.article_id])]
         return current[: self.top]
 
-    def _run_fixed(self, question: str, candidates: list[Article]) -> tuple[Checked, list[Usage], int]:
+    def _run_fixed(self, question: str, candidates: list[Article]) -> tuple[Checked, list[Usage]]:
         try:
             checked, completion = fixed_answer(
                 self.fixed.client, question, candidates, reasoning_effort=self.fixed.effort
             )
         except (httpx.HTTPError, BadResponse) as exc:
             usage = exc.usage if isinstance(exc, BadResponse) else None
-            return Checked(False, "call_error", "", (), 0, ()), *_billable([], True, usage)
-        return checked, *_billable([completion], False, None)
+            return Checked(False, "call_error", "", (), 0, ()), _billable([], True, usage)
+        return checked, _billable([completion], False, None)
 
     def ask(self, question: str) -> dict[str, Any]:
         started = perf_counter()
@@ -143,22 +141,20 @@ class Pipeline:
         timings: dict[str, float | None] = {"retrieve": perf_counter() - started, "fixed": None, "agent": None}
 
         start = perf_counter()
-        checked, fixed_usages, fixed_hits = self._run_fixed(question, candidates)
+        checked, fixed_usages = self._run_fixed(question, candidates)
         timings["fixed"] = perf_counter() - start
         route = "fixed"
         refs = {n: a for n, a in enumerate(candidates, 1)}
-        stages = {"fixed": _spend(fixed_usages, fixed_hits, self.fixed.prices) | {"status": _status(checked)}}
+        stages = {"fixed": _spend(fixed_usages, self.fixed.prices) | {"status": _status(checked)}}
 
         if not checked.answered and self.agent is not None and self.agent_tools is not None:
             start = perf_counter()
             result = agent_answer(self.agent.client, question, self.agent_tools, reasoning_effort=self.agent.effort)
             timings["agent"] = perf_counter() - start
-            agent_usages, agent_hits = _billable(
-                result.completions, result.failed_seconds is not None, result.failed_usage
-            )
+            agent_usages = _billable(result.completions, result.failed_seconds is not None, result.failed_usage)
             checked, route = result.checked, "agent"
             refs = {ref: self.articles[i] for ref, i in result.article_ids_by_ref.items()}
-            stages["agent"] = _spend(agent_usages, agent_hits, self.agent.prices) | {"status": _status(checked)}
+            stages["agent"] = _spend(agent_usages, self.agent.prices) | {"status": _status(checked)}
         timings["total"] = perf_counter() - started
 
         costs = [s["cost_usd"] for s in stages.values()]
@@ -230,14 +226,24 @@ def create_app(pipeline: Pipeline, summary_path: Path, max_pending: int = MAX_PE
     pending = 0
 
     @app.post("/api/ask")
-    async def ask(request: AskRequest) -> dict[str, Any]:
+    async def ask(request: Request) -> dict[str, Any]:
         nonlocal pending
+        # 先看队列、边收边数字节，再解析：排满了或请求体超长时不把整个请求体读进内存。
         if pending >= max_pending:
             raise HTTPException(status_code=503, detail="排队的问题太多，请稍后再试")
         pending += 1
         try:
+            body = bytearray()
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:
+                    raise HTTPException(status_code=413, detail="请求太大")
+            try:
+                question = AskRequest.model_validate_json(bytes(body)).question
+            except ValidationError as exc:
+                raise RequestValidationError(exc.errors()) from None
             async with turn:
-                return await run_in_threadpool(pipeline.ask, request.question)
+                return await run_in_threadpool(pipeline.ask, question)
         finally:
             pending -= 1
 
@@ -283,7 +289,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    from .llm import CachedChatClient, HttpChatClient
+    from .llm import HttpChatClient
     from .retrieve.bm25 import BM25Retriever
     from .retrieve.dense import DenseRetriever, LocalQwenEmbedder
     from .retrieve.rerank import LocalQwenReranker, RerankRetriever
@@ -297,13 +303,12 @@ def main(argv: list[str] | None = None) -> None:
     dense = DenseRetriever(articles, embedder, cache)
     scorer = LocalQwenReranker(args.reranker, "legal", args.gpu_memory)
     retriever = RerankRetriever([bm25, dense], scorer, articles, cache)
-    fixed = Stage(client_from_env(), os.environ.get("LLM_EFFORT") or None, _prices(args.fixed_price))
+    # 在线问答不把模型回复存进磁盘缓存：提问和回复里可能有姓名、案情等个人信息。
+    fixed = Stage(http_client_from_env(), os.environ.get("LLM_EFFORT") or None, _prices(args.fixed_price))
     agent, tools = None, None
     if all(os.environ.get(k) for k in ("AGENT_BASE_URL", "AGENT_API_KEY", "AGENT_MODEL")):
         client = HttpChatClient(os.environ["AGENT_BASE_URL"], os.environ["AGENT_API_KEY"], os.environ["AGENT_MODEL"])
-        agent = Stage(
-            CachedChatClient(client, cache), os.environ.get("AGENT_EFFORT") or None, _prices(args.agent_price)
-        )
+        agent = Stage(client, os.environ.get("AGENT_EFFORT") or None, _prices(args.agent_price))
         tools = AgentTools(bm25, articles)
     pipeline = Pipeline(articles, retriever, fixed, agent, tools, log_path=args.log)
 

@@ -14,12 +14,13 @@ def _write(root: Path, name: str, report: dict[str, Any]) -> str:
     return name
 
 
-def _answer(rule: str, answer_rate: float, tier: bool = False) -> dict[str, Any]:
-    config = {"fixed_config": {"answer_rule": rule}} if tier else {"answer_rule": rule}
+def _answer(rule: str, answer_rate: float, tier: bool = False, mode: str = "normal") -> dict[str, Any]:
+    config: dict[str, Any] = {"fixed_config": {"answer_rule": rule}} if tier else {"answer_rule": rule}
+    config["mode"] = mode
     queries = [
-        {"answered": True, "answer_article_ids": [1], "gold_ids": [1]},
-        {"answered": True, "answer_article_ids": [2], "gold_ids": [1]},
-        {"answered": False, "answer_article_ids": [1], "gold_ids": [1]},
+        {"query_id": 7, "answered": True, "answer_article_ids": [1], "gold_ids": [1]},
+        {"query_id": 8, "answered": True, "answer_article_ids": [2], "gold_ids": [1]},
+        {"query_id": 9, "answered": False, "answer_article_ids": [1], "gold_ids": [1]},
     ]
     return {"config": config, "metrics": {"answer_rate": answer_rate, "num_queries": 3}, "queries": queries}
 
@@ -27,7 +28,7 @@ def _answer(rule: str, answer_rate: float, tier: bool = False) -> dict[str, Any]
 def test_build_rows_with_sources_and_no_gold(tmp_path: Path) -> None:
     retrieval = _write(tmp_path, "r.json", {"config": {}, "metrics": {"recall@10": 0.7, "extra": 1}})
     normal = _write(tmp_path, "a.json", _answer("rule1", 0.9))
-    no_gold = _write(tmp_path, "b.json", _answer("rule1", 0.4, tier=True))
+    no_gold = _write(tmp_path, "b.json", _answer("rule1", 0.4, tier=True, mode="no-gold"))
     manifest = {
         "sections": [
             {"id": "r", "kind": "retrieval", "title": "找", "note": "n", "rows": [{"label": "甲", "run": retrieval}]},
@@ -55,16 +56,33 @@ def test_build_rows_with_sources_and_no_gold(tmp_path: Path) -> None:
 
 
 def test_build_rejects_mixed_rules(tmp_path: Path) -> None:
-    old = _write(tmp_path, "old.json", _answer("rule0", 0.5))
+    old = _write(tmp_path, "old.json", _answer("rule0", 0.5, mode="no-gold"))
     new = _write(tmp_path, "new.json", _answer("rule1", 0.9))
     pair = {"sections": [{"kind": "answer", "title": "答", "rows": [{"label": "乙", "run": new, "no_gold_run": old}]}]}
     with pytest.raises(SystemExit, match="规则版本不同"):
         build(pair, tmp_path)
+    old = _write(tmp_path, "old.json", _answer("rule0", 0.5))
     rows = [{"label": "甲", "run": old}, {"label": "乙", "run": new}]
     with pytest.raises(SystemExit, match="规则版本不一致"):
         build({"sections": [{"kind": "answer", "title": "答", "rows": rows}]}, tmp_path)
     with pytest.raises(SystemExit, match="不认识"):
         build({"sections": [{"kind": "other", "title": "x", "rows": []}]}, tmp_path)
+
+
+def test_build_rejects_swapped_or_mismatched_pair(tmp_path: Path) -> None:
+    normal = _write(tmp_path, "a.json", _answer("rule1", 0.9))
+    no_gold = _write(tmp_path, "b.json", _answer("rule1", 0.4, mode="no-gold"))
+
+    def build_pair(run: str, no_gold_run: str) -> None:
+        rows = [{"label": "乙", "run": run, "no_gold_run": no_gold_run}]
+        build({"sections": [{"kind": "answer", "title": "答", "rows": rows}]}, tmp_path)
+
+    with pytest.raises(SystemExit, match="run 要放正常提问的报告"):
+        build_pair(no_gold, normal)
+    other = _answer("rule1", 0.4, mode="no-gold")
+    other["queries"][0]["query_id"] = 99
+    with pytest.raises(SystemExit, match="题目不一样"):
+        build_pair(normal, _write(tmp_path, "c.json", other))
 
 
 def test_build_rejects_reports_without_rule(tmp_path: Path) -> None:

@@ -59,6 +59,10 @@ def _row(root: Path, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
             no_gold, no_gold_source = _load(root, spec["no_gold_run"])
             if _answer_rule(no_gold, spec["no_gold_run"]) != row["answer_rule"]:
                 raise SystemExit(f"{spec['label']}：正常提问和去掉标准答案的两份报告回答规则版本不同")
+            if report["config"].get("mode") != "normal" or no_gold["config"].get("mode") != "no-gold":
+                raise SystemExit(f"{spec['label']}：run 要放正常提问的报告，no_gold_run 要放去掉标准答案的报告")
+            if [q["query_id"] for q in report["queries"]] != [q["query_id"] for q in no_gold["queries"]]:
+                raise SystemExit(f"{spec['label']}：两份报告的题目不一样")
             row["no_gold_answer_rate"] = no_gold["metrics"]["answer_rate"]
             row["sources"].append(no_gold_source)
     return row
