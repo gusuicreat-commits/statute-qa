@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>评测结果</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">法条问答</div>
+  <nav><a href="/">提问</a><a href="/results" aria-current="page">评测结果</a></nav>
+</header>
+<main>
+  <p class="lede">从 55,348 条法条中作答，用 308 道真实法律咨询题（每题都有人工标注的标准法条）对比不同做法的效果。</p>
+  <div id="sections"><p class="waiting">正在读取……</p></div>
+</main>
+<footer class="note">本项目只用于学习和研究，回答可能有错，不替代律师意见。花费按模型公开单价估算，不是实际账单。</footer>
+
+<script>
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  for (const child of children) node.append(child);
+  return node;
+}
+
+const pct = (v) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
+const secs = (v) => (v == null ? "—" : `${Math.round(v)} 秒`);
+const usd = (v, row) => (v == null ? "—" : `$${v.toFixed(4)}${row.metrics.cost_upper_bound_queries ? "*" : ""}`);
+
+const COLUMNS = {
+  retrieval: [
+    ["前 10 条找回的标准法条占比", (r) => pct(r.metrics["recall@10"])],
+    ["前 50 条找回占比", (r) => pct(r.metrics["recall@50"])],
+  ],
+  answer: [
+    ["作答率", (r) => pct(r.metrics.answer_rate)],
+    ["分情况回答", (r) => pct(r.metrics.conditional_answer_rate)],
+    ["引用到标准法条", (r) => `${r.gold_answered} / ${r.num_queries}`],
+    ["引用核对通过（按引用条数）", (r) => pct(r.metrics.valid_citation_rate)],
+    ["转交强模型", (r) => pct(r.metrics.handoff_rate), (rows) => rows.some((r) => r.metrics.handoff_rate != null)],
+    ["缺标准法条仍作答", (r) => pct(r.no_gold_answer_rate)],
+    ["每题花费", (r) => usd(r.metrics.mean_cost, r)],
+    ["平均用时", (r) => secs(r.metrics.mean_seconds)],
+    ["95% 的题不超过", (r) => secs(r.metrics.p95_seconds)],
+  ],
+};
+
+function table(section) {
+  const columns = COLUMNS[section.kind].filter(([, , show]) => !show || show(section.rows));
+  const head = el("tr", {}, el("th", {}, "做法"), ...columns.map(([name]) => el("th", {}, name)));
+  const body = section.rows.map((row) => {
+    const label = el("td", {}, row.label);
+    if (row.used) label.append(el("br"), el("span", { class: "badge answered" }, "默认配置"));
+    return el("tr", { class: row.used ? "used" : "" }, label, ...columns.map(([, value]) => el("td", { class: "num" }, value(row))));
+  });
+  return el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
+}
+
+function sources(section) {
+  const files = section.rows.flatMap((r) => r.sources);
+  const items = files.map((s) => el("li", {}, el("code", {}, s.file), ` sha256 ${s.sha256.slice(0, 12)}`));
+  return el("details", { class: "sources-list" }, el("summary", {}, "数字来自哪几份评测报告"), el("ul", {}, ...items));
+}
+
+function render(summary) {
+  const parts = summary.sections.map((section) => {
+    const nodes = [el("h2", {}, section.title), el("p", { class: "section-note" }, section.note), table(section)];
+    if (section.rows.some((r) => r.metrics.cost_upper_bound_queries)) {
+      nodes.push(el("p", { class: "section-note" }, "* 少数题目服务商没返回缓存折扣信息，按原价计入，数字是估算上限。"));
+    }
+    nodes.push(sources(section));
+    return el("section", {}, ...nodes);
+  });
+  document.getElementById("sections").replaceChildren(...parts);
+}
+
+fetch("/api/results")
+  .then((response) => {
+    if (!response.ok) throw new Error(response.status === 404 ? "还没有生成评测汇总。" : `读取失败（${response.status}）。`);
+    return response.json();
+  })
+  .then(render)
+  .catch((error) => {
+    const message = error instanceof TypeError ? "暂时连不上问答服务，请稍后再试。" : error.message;
+    document.getElementById("sections").replaceChildren(el("p", { class: "error" }, message));
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+{
+ "sections": [
+  {
+   "id": "retrieval",
+   "kind": "retrieval",
+   "title": "第一步：找法条",
+   "note": "从 55,348 条法条中找相关条文，“命中”指标准答案法条排进了前 N 条。提问页选用“小模型搜 + 大模型重新排序”而不是最后一行，因为两个大模型同时放不进运行服务的 8GB 显卡。",
+   "rows": [
+    {
+     "label": "只按关键词搜",
+     "run": "runs/20261208T083608.378726Z-bm25-test.json"
+    },
+    {
+     "label": "按意思搜（小模型）",
+     "run": "runs/5070/20261208T185115.659238Z-dense-test.json"
+    },
+    {
+     "label": "按意思搜（大模型）",
+     "run": "runs/5070/20261208T184052.383530Z-dense-test.json"
+    },
+    {
+     "label": "关键词和按意思搜简单合并（小模型）",
+     "run": "runs/20261208T083606.488328Z-hybrid-test.json"
+    },
+    {
+     "label": "小模型搜 + 大模型重新排序",
+     "run": "runs/5070/20261209T051050.325098Z-rerank-test.json",
+     "used": true
+    },
+    {
+     "label": "大模型搜 + 大模型重新排序",
+     "run": "runs/5070/20261209T055024.029675Z-rerank-test.json"
+    }
+   ]
+  },
+  {
+   "id": "answer",
+   "kind": "answer",
+   "title": "第二步：带出处回答",
+   "note": "候选法条来自“大模型搜 + 大模型重新排序”。缺事实时分情况回答也算作答，缺得出核心结论必需的法条才不答；作答率、分情况回答和缺标准法条仍作答都以 308 题为分母，引用核对按引用条数算。“缺标准法条仍作答”是把标准法条从库里拿掉后再问：抽查 30 道仍作答的题，20 题结论一致，9 题方向对但条件有出入，1 题不对，所以它不等于乱答率。",
+   "rows": [
+    {
+     "label": "便宜模型，只看给它的 5 条",
+     "run": "runs/20261211T082633.883392Z-answer-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T092934.291695Z-answer-no-gold-20261209T055024.029675Z-rerank-test.json"
+    },
+    {
+     "label": "强模型，只看给它的 5 条",
+     "run": "runs/20261211T071521.554573Z-answer-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T073947.891674Z-answer-no-gold-20261209T055024.029675Z-rerank-test.json"
+    },
+    {
+     "label": "便宜模型，自己在库里查",
+     "run": "runs/20261211T125901.069622Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T142934.819791Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json"
+    },
+    {
+     "label": "强模型，自己在库里查",
+     "run": "runs/20261211T081109.572097Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T081910.068049Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json"
+    }
+   ]
+  },
+  {
+   "id": "tier",
+   "kind": "answer",
+   "title": "第三步：先便宜后贵",
+   "note": "便宜模型先按前 5 条作答，答不了再交给强模型自己查库。提问页选用第二行：作答率和引用到标准法条的题数与全用强模型相当，每题花费接近减半。这组对比的候选法条也来自“大模型搜 + 大模型重新排序”；提问页用小模型搜，前 10 条找回的标准法条占比低约 3 个百分点，实际效果会略低于表里的数字。",
+   "rows": [
+    {
+     "label": "全部交给强模型自己查",
+     "run": "runs/20261211T081109.572097Z-agent-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T081910.068049Z-agent-no-gold-20261209T055024.029675Z-rerank-test.json"
+    },
+    {
+     "label": "便宜模型先答，答不了交给强模型",
+     "run": "runs/20261211T112616.335881Z-tier-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T112616.535989Z-tier-no-gold-20261209T055024.029675Z-rerank-test.json",
+     "used": true
+    },
+    {
+     "label": "强模型先答，答不了再交给它自己查",
+     "run": "runs/20261211T112616.437808Z-tier-normal-20261209T055024.029675Z-rerank-test.json",
+     "no_gold_run": "runs/20261211T112616.643958Z-tier-no-gold-20261209T055024.029675Z-rerank-test.json"
+    }
+   ]
+  }
+ ]
+}

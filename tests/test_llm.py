@@ -1,7 +1,9 @@
 import json
 import os
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter, sleep
 
 import httpx
 import pytest
@@ -172,6 +174,32 @@ def test_connect_retries_only_once(tmp_path: Path) -> None:
     with pytest.raises(httpx.ConnectTimeout):
         CachedChatClient(http, tmp_path).complete(MESSAGES, tools=[], reasoning_effort="high")
     assert len(attempts) == 2 and not list((tmp_path / "llm").glob("*.json"))
+
+
+def test_slow_drip_reply_is_cut_off_by_total_deadline() -> None:
+    # 每段数据都在读超时之内到达，但整次调用超过了总时长。
+    def drip() -> Iterator[bytes]:
+        for _ in range(10):
+            sleep(0.02)
+            yield b" "
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=drip()))
+    client = HttpChatClient("https://test.invalid", "k", "fake", timeout=0.05, transport=transport)
+    with pytest.raises(httpx.ReadTimeout):
+        client.complete(MESSAGES)
+
+
+def test_slow_headers_are_cut_off_by_total_deadline() -> None:
+    # 上游迟迟不回响应头时，到总时长就放弃，不等到读超时。
+    def handle(request: httpx.Request) -> httpx.Response:
+        sleep(0.5)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "答"}}]})
+
+    client = HttpChatClient("https://test.invalid", "k", "fake", timeout=0.05, transport=httpx.MockTransport(handle))
+    start = perf_counter()
+    with pytest.raises(httpx.ReadTimeout):
+        client.complete(MESSAGES)
+    assert perf_counter() - start < 0.3
 
 
 def test_http_reply_without_usage() -> None:
