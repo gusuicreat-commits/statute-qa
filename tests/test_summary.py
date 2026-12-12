@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from statute_qa.summary import build
+from statute_qa.summary import build, main
 
 
 def _write(root: Path, name: str, report: dict[str, Any]) -> str:
@@ -72,3 +72,25 @@ def test_build_rejects_reports_without_rule(tmp_path: Path) -> None:
     rows = [{"label": "甲", "run": _write(tmp_path, "a.json", old), "no_gold_run": _write(tmp_path, "b.json", old)}]
     with pytest.raises(SystemExit, match="没有记录回答规则版本"):
         build({"sections": [{"kind": "answer", "title": "答", "rows": rows}]}, tmp_path)
+
+
+def test_main_keeps_old_summary_when_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _write(tmp_path, "r.json", {"config": {}, "metrics": {"recall@10": 0.7}})
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"sections": [{"kind": "retrieval", "title": "找", "rows": [{"label": "甲", "run": run}]}]})
+    )
+    out = tmp_path / "summary.json"
+    args = ["--manifest", str(manifest), "--out", str(out), "--root", str(tmp_path)]
+    main(args)
+    old = out.read_text(encoding="utf-8")
+    assert json.loads(old)["sections"][0]["rows"][0]["label"] == "甲"
+
+    def broken(self: Path, *args: Any, **kwargs: Any) -> int:
+        raise OSError("磁盘满")
+
+    monkeypatch.setattr(Path, "write_text", broken)
+    with pytest.raises(OSError):
+        main(args)
+    monkeypatch.undo()
+    assert out.read_text(encoding="utf-8") == old

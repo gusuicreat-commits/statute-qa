@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -117,6 +118,23 @@ def test_fixed_answer_skips_repealed_and_logs_without_answer(corpus: list[Articl
     logged = json.loads(line)
     assert logged["id"] == result["id"] and logged["question"] == "工资怎么付？"
     assert "answer" not in logged and "citations" not in logged
+    if os.name == "posix":
+        assert (tmp_path / "logs").stat().st_mode & 0o777 == 0o700
+        assert (tmp_path / "logs" / "requests.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_log_path_checked_at_start_and_write_failure_keeps_answer(
+    corpus: list[Article], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(OSError):
+        Pipeline(corpus, FixedOrder([17]), Stage(FakeChatClient({})), log_path=tmp_path)
+    reply = _reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}])
+    pipeline = _pipeline(corpus, tmp_path, FakeChatClient({"工资？": reply}))
+    log = tmp_path / "logs" / "requests.jsonl"
+    log.unlink()
+    log.mkdir()
+    assert pipeline.ask("工资？")["status"] == "answered"
+    assert "请求记录写入失败" in capsys.readouterr().err
 
 
 def test_conditional_answer_stays_with_fixed_stage(corpus: list[Article], tmp_path: Path) -> None:
@@ -190,6 +208,9 @@ def test_local_cache_hits_cost_nothing(corpus: list[Article], tmp_path: Path) ->
         "status": None,
     }
     assert result["cost_usd"] == 0.0
+    # 没配单价时，全部命中缓存的花费仍是确定的 0。
+    unpriced = Pipeline(corpus, FixedOrder([17]), Stage(FakeChatClient({"工资？": reply})))
+    assert unpriced.ask("工资？")["cost_usd"] == 0.0
 
 
 def test_agent_stage_needs_tools(corpus: list[Article], tmp_path: Path) -> None:

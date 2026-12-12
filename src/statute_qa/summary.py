@@ -5,6 +5,7 @@ runs/ 不入库，汇总里记下每份报告的文件名和 sha256，看得出�
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +84,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--root", type=Path, default=Path("."), help="报告路径相对的目录，默认仓库根目录")
     args = parser.parse_args(argv)
     summary = build(json.loads(args.manifest.read_text(encoding="utf-8")), args.root)
-    args.out.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # 先写临时文件再整体替换，服务运行中刷新汇总时，结果页不会读到写了一半的文件。
+    tmp = args.out.with_name(args.out.name + ".tmp")
+    tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, args.out)
     print(args.out)
 
 

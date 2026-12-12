@@ -5,6 +5,7 @@ import asyncio
 import json
 import math
 import os
+import sys
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -82,11 +83,11 @@ def _total(values: list[int | None]) -> int | None:
 
 
 def _spend(usages: list[Usage], cache_hits: int, prices: Prices | None) -> dict[str, Any]:
-    """一段的用量和估算花费；任何一轮用量未知则合计未知，没配单价则花费未知，全部命中本地缓存则花费为 0。"""
+    """一段的用量和估算花费；全部命中本地缓存则花费为 0，否则任何一轮用量未知或没配单价则花费未知。"""
     return {
         "prompt_tokens": _total([u[0] for u in usages]),
         "completion_tokens": _total([u[1] for u in usages]),
-        "cost_usd": None if prices is None else cost(usages, prices) if usages else 0.0,
+        "cost_usd": 0.0 if not usages else None if prices is None else cost(usages, prices),
         "cost_upper_bound": cached_unknown(usages),
         "cache_hits": cache_hits,
     }
@@ -115,6 +116,9 @@ class Pipeline:
         self.top = top
         self.depth = depth
         self.log_path = log_path
+        if log_path is not None:
+            # 启动时就确认日志能写，路径不对直接报错，而不是等第一道题花完钱才发现。
+            _open_log(log_path).close()
 
     def _candidates(self, question: str) -> list[Article]:
         (hits,) = self.retriever.search_batch([question], self.depth)
@@ -185,17 +189,28 @@ class Pipeline:
             "cost_usd": None if None in costs else sum(c for c in costs if c is not None),
             "answer_rule": ANSWER_RULE,
         }
-        self._log(reply)
+        try:
+            self._log(reply)
+        except OSError as exc:
+            # 回答已经生成、钱已经花了，记录写不进去只报告，不让这道题白答。
+            print(f"请求记录写入失败：{exc}", file=sys.stderr)
         return reply
 
     def _log(self, reply: dict[str, Any]) -> None:
         if self.log_path is None:
             return
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
         keep = ("id", "question", "status", "reason", "route", "timings", "stages", "cost_usd", "answer_rule")
         row = {"time": datetime.now(UTC).isoformat(timespec="seconds")} | {k: reply[k] for k in keep}
-        with self.log_path.open("a", encoding="utf-8") as f:
+        with _open_log(self.log_path) as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _open_log(path: Path) -> Any:
+    """以追加方式打开请求记录。提问原文可能含个人信息，目录和文件只给服务账户自己读写。"""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.chmod(path, 0o600)
+    return os.fdopen(fd, "a", encoding="utf-8")
 
 
 class AskRequest(BaseModel):
