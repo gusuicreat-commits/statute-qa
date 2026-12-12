@@ -1,4 +1,7 @@
 import json
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -9,7 +12,7 @@ from fastapi.testclient import TestClient
 from statute_qa.agent import AgentTools
 from statute_qa.answer import ANSWER_RULE
 from statute_qa.data import Article
-from statute_qa.llm import Completion
+from statute_qa.llm import Completion, ToolCall
 from statute_qa.retrieve.base import Hit
 from statute_qa.retrieve.bm25 import BM25Retriever
 from statute_qa.service import Pipeline, Prices, Stage, create_app
@@ -49,7 +52,10 @@ def _reply(
     return Completion(json.dumps(body, ensure_ascii=False), 100, 20, 1.0, False, None, cached)
 
 
-_REFUSED = _reply("", [], missing_law=["工资支付期限的规定"])
+# 模型写了一段结论又说缺核心法条：判为不答，正文不能给用户看。
+_REFUSED = _reply(
+    "大概应当按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}], missing_law=["工资支付期限的规定"]
+)
 
 
 @pytest.fixture
@@ -103,6 +109,7 @@ def test_fixed_answer_skips_repealed_and_logs_without_answer(corpus: list[Articl
         "completion_tokens": 20,
         "cost_usd": pytest.approx(138e-6),
         "cost_upper_bound": False,
+        "cache_hits": 0,
         "status": "answered",
     }
     assert result["timings"]["agent"] is None and result["answer_rule"] == ANSWER_RULE
@@ -157,8 +164,32 @@ def test_fixed_refusal_or_error_hands_off_to_agent(
 def test_without_agent_refusal_is_returned(corpus: list[Article], tmp_path: Path) -> None:
     result = _pipeline(corpus, tmp_path, FakeChatClient({"工资？": _REFUSED})).ask("工资？")
     assert result["status"] == "refused" and result["route"] == "fixed"
-    assert result["missing_law"] == ["工资支付期限的规定"] and result["citations"] == []
+    assert result["missing_law"] == ["工资支付期限的规定"] and result["answer"] == ""
     assert "agent" not in result["stages"]
+
+
+def test_agent_timeout_after_a_round_makes_cost_unknown(corpus: list[Article], tmp_path: Path) -> None:
+    search = Completion("", 50, 5, 1.0, False, (ToolCall("a", "search", '{"query":"工资"}'),), 0)
+    agent = FakeAgentClient({"工资？": [search, httpx.ReadTimeout("超时")]})
+    result = _pipeline(corpus, tmp_path, FakeChatClient({"工资？": _REFUSED}), agent).ask("工资？")
+    assert result["status"] == "failed" and result["route"] == "agent"
+    # 第一轮的用量已知，但超时那一轮发出去了却拿不到用量，整段和整题都只能记未知。
+    assert result["stages"]["agent"]["cost_usd"] is None and result["stages"]["agent"]["prompt_tokens"] is None
+    assert result["cost_usd"] is None
+
+
+def test_local_cache_hits_cost_nothing(corpus: list[Article], tmp_path: Path) -> None:
+    reply = replace(_reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}]), cached=True)
+    result = _pipeline(corpus, tmp_path, FakeChatClient({"工资？": reply})).ask("工资？")
+    assert result["stages"]["fixed"] | {"status": None} == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "cost_usd": 0.0,
+        "cost_upper_bound": False,
+        "cache_hits": 1,
+        "status": None,
+    }
+    assert result["cost_usd"] == 0.0
 
 
 def test_agent_stage_needs_tools(corpus: list[Article], tmp_path: Path) -> None:
@@ -177,6 +208,10 @@ def test_api_validates_question_and_serves_pages(corpus: list[Article], tmp_path
     for question in ["", "   ", "问" * 501]:
         assert client.post("/api/ask", json={"question": question}).status_code == 422
     assert len(fixed.calls) == 1
+    # 首尾空白不占 500 字的额度。
+    long = "问" * 500
+    fixed.replies[long] = reply
+    assert client.post("/api/ask", json={"question": f" {long} "}).status_code == 200
 
     assert client.get("/api/results").status_code == 404
     summary.write_text('{"sections": []}', encoding="utf-8")
@@ -185,3 +220,44 @@ def test_api_validates_question_and_serves_pages(corpus: list[Article], tmp_path
     for path, marker in [("/", "/api/ask"), ("/results", "/api/results"), ("/static/style.css", "--accent")]:
         response = client.get(path)
         assert response.status_code == 200 and marker in response.text
+
+
+class BlockingClient(FakeChatClient):
+    """第一次调用卡住，直到测试放行；用来模拟正在等模型的问答。"""
+
+    def __init__(self, replies: dict[str, Completion | Exception]) -> None:
+        super().__init__(replies)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        reasoning_effort: str | None = None,
+    ) -> Completion:
+        self.entered.set()
+        assert self.release.wait(5)
+        return super().complete(messages, tools=tools, reasoning_effort=reasoning_effort)
+
+
+def test_pages_respond_while_a_question_is_running(corpus: list[Article], tmp_path: Path) -> None:
+    reply = _reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}])
+    fixed = BlockingClient({"工资？": reply})
+    summary = tmp_path / "summary.json"
+    summary.write_text('{"sections": []}', encoding="utf-8")
+    client = TestClient(create_app(_pipeline(corpus, tmp_path, fixed), summary))
+    answers: list[int] = []
+    worker = threading.Thread(
+        target=lambda: answers.append(client.post("/api/ask", json={"question": "工资？"}).status_code)
+    )
+    worker.start()
+    try:
+        assert fixed.entered.wait(5)
+        assert client.get("/api/results").status_code == 200
+        assert client.get("/").status_code == 200
+    finally:
+        fixed.release.set()
+        worker.join(5)
+    assert answers == [200]

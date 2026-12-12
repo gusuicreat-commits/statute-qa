@@ -64,3 +64,11 @@ def test_build_rejects_mixed_rules(tmp_path: Path) -> None:
         build({"sections": [{"kind": "answer", "title": "答", "rows": rows}]}, tmp_path)
     with pytest.raises(SystemExit, match="不认识"):
         build({"sections": [{"kind": "other", "title": "x", "rows": []}]}, tmp_path)
+
+
+def test_build_rejects_reports_without_rule(tmp_path: Path) -> None:
+    old = _answer("rule0", 0.5)
+    del old["config"]["answer_rule"]
+    rows = [{"label": "甲", "run": _write(tmp_path, "a.json", old), "no_gold_run": _write(tmp_path, "b.json", old)}]
+    with pytest.raises(SystemExit, match="没有记录回答规则版本"):
+        build({"sections": [{"kind": "answer", "title": "答", "rows": rows}]}, tmp_path)

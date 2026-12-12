@@ -30,11 +30,13 @@ def _load(root: Path, name: str) -> tuple[dict[str, Any], dict[str, str]]:
     return json.loads(raw), {"file": name, "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def _answer_rule(report: dict[str, Any]) -> str | None:
+def _answer_rule(report: dict[str, Any], name: str) -> str:
     config = report["config"]
     # 分级报告的规则版本记在两段各自的配置里，合并时已校验一致。
     rule = config.get("answer_rule") or config.get("fixed_config", {}).get("answer_rule")
-    return rule if isinstance(rule, str) else None
+    if not isinstance(rule, str) or not rule:
+        raise SystemExit(f"{name} 没有记录回答规则版本，是旧规则下的报告，不能放进汇总")
+    return rule
 
 
 def _row(root: Path, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -50,10 +52,10 @@ def _row(root: Path, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
         answered = [q for q in report["queries"] if q["answered"]]
         row["gold_answered"] = sum(bool(set(q["answer_article_ids"]) & set(q["gold_ids"])) for q in answered)
         row["num_queries"] = metrics["num_queries"]
-        row["answer_rule"] = _answer_rule(report)
+        row["answer_rule"] = _answer_rule(report, spec["run"])
         if "no_gold_run" in spec:
             no_gold, no_gold_source = _load(root, spec["no_gold_run"])
-            if _answer_rule(no_gold) != row["answer_rule"]:
+            if _answer_rule(no_gold, spec["no_gold_run"]) != row["answer_rule"]:
                 raise SystemExit(f"{spec['label']}：正常提问和去掉标准答案的两份报告回答规则版本不同")
             row["no_gold_answer_rate"] = no_gold["metrics"]["answer_rate"]
             row["sources"].append(no_gold_source)

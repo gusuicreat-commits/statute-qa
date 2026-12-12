@@ -84,7 +84,6 @@ function render(reply) {
       card.append(el("div", { class: "box warn" }, el("p", {}, "提问里没说清下面几点，情况不同结论可能不同："), list(reply.missing_facts)));
     }
   } else if (reply.status === "refused") {
-    if (reply.answer) card.append(answerNode(reply.answer, new Set(reply.citations.map((c) => c.ref))));
     const missing = reply.missing_law.length ? reply.missing_law : ["现有法条里没找到能直接下结论的规定"];
     card.append(el("div", { class: "box stop" }, el("p", {}, "缺少关键法条，没法下结论："), list(missing)));
   } else {

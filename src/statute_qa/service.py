@@ -2,20 +2,22 @@
 
 import argparse
 import json
+import math
 import os
+import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from .agent import AgentTools
 from .agent import answer_question as agent_answer
@@ -47,13 +49,22 @@ class Stage:
     prices: Prices | None = None
 
 
-def _usage(completion: Completion) -> Usage:
-    return (
-        completion.prompt_tokens,
-        completion.completion_tokens,
-        completion.cached_prompt_tokens,
-        completion.reasoning_tokens,
-    )
+_UNKNOWN: Usage = (None, None, None, None)
+
+
+def _billable(completions: Sequence[Completion], failed: bool, failed_usage: Usage | None) -> tuple[list[Usage], int]:
+    """这次请求真正发给服务商的各轮用量，和本地缓存命中的轮数。
+
+    缓存命中的轮没有调用服务商，不算这次的花费；失败的那一轮也发出去了，接口没报用量时记为未知，
+    整段花费随之未知（和 agent_eval 的口径一致）。"""
+    usages: list[Usage] = [
+        (c.prompt_tokens, c.completion_tokens, c.cached_prompt_tokens, c.reasoning_tokens)
+        for c in completions
+        if not c.cached
+    ]
+    if failed:
+        usages.append(failed_usage or _UNKNOWN)
+    return usages, sum(c.cached for c in completions)
 
 
 def _status(checked: Checked) -> str:
@@ -64,16 +75,17 @@ def _status(checked: Checked) -> str:
 
 
 def _total(values: list[int | None]) -> int | None:
-    return sum(v for v in values if v is not None) if values and None not in values else None
+    return None if None in values else sum(v for v in values if v is not None)
 
 
-def _spend(usages: list[Usage], prices: Prices | None) -> dict[str, Any]:
-    """一段的用量和估算花费；任何一轮用量未知则合计未知，没配单价则花费未知。"""
+def _spend(usages: list[Usage], cache_hits: int, prices: Prices | None) -> dict[str, Any]:
+    """一段的用量和估算花费；任何一轮用量未知则合计未知，没配单价则花费未知，全部命中本地缓存则花费为 0。"""
     return {
         "prompt_tokens": _total([u[0] for u in usages]),
         "completion_tokens": _total([u[1] for u in usages]),
-        "cost_usd": cost(usages, prices) if prices else None,
-        "cost_upper_bound": bool(usages) and cached_unknown(usages),
+        "cost_usd": None if prices is None else cost(usages, prices) if usages else 0.0,
+        "cost_upper_bound": cached_unknown(usages),
+        "cache_hits": cache_hits,
     }
 
 
@@ -100,6 +112,8 @@ class Pipeline:
         self.top = top
         self.depth = depth
         self.log_path = log_path
+        # 检索和重排模型在同一张显卡上，一次只处理一个问题；其他请求在这里排队。
+        self._lock = threading.Lock()
 
     def _candidates(self, question: str) -> list[Article]:
         (hits,) = self.retriever.search_batch([question], self.depth)
@@ -107,38 +121,42 @@ class Pipeline:
         current = [self.articles[h.article_id] for h in hits if not is_repealed(self.articles[h.article_id])]
         return current[: self.top]
 
-    def _run_fixed(self, question: str, candidates: list[Article]) -> tuple[Checked, list[Usage]]:
+    def _run_fixed(self, question: str, candidates: list[Article]) -> tuple[Checked, list[Usage], int]:
         try:
             checked, completion = fixed_answer(
                 self.fixed.client, question, candidates, reasoning_effort=self.fixed.effort
             )
         except (httpx.HTTPError, BadResponse) as exc:
             usage = exc.usage if isinstance(exc, BadResponse) else None
-            return Checked(False, "call_error", "", (), 0, ()), [usage] if usage else []
-        return checked, [_usage(completion)]
+            return Checked(False, "call_error", "", (), 0, ()), *_billable([], True, usage)
+        return checked, *_billable([completion], False, None)
 
     def ask(self, question: str) -> dict[str, Any]:
+        with self._lock:
+            return self._ask(question)
+
+    def _ask(self, question: str) -> dict[str, Any]:
         started = perf_counter()
         candidates = self._candidates(question)
         timings: dict[str, float | None] = {"retrieve": perf_counter() - started, "fixed": None, "agent": None}
 
         start = perf_counter()
-        checked, fixed_usages = self._run_fixed(question, candidates)
+        checked, fixed_usages, fixed_hits = self._run_fixed(question, candidates)
         timings["fixed"] = perf_counter() - start
         route = "fixed"
         refs = {n: a for n, a in enumerate(candidates, 1)}
-        stages = {"fixed": _spend(fixed_usages, self.fixed.prices) | {"status": _status(checked)}}
+        stages = {"fixed": _spend(fixed_usages, fixed_hits, self.fixed.prices) | {"status": _status(checked)}}
 
         if not checked.answered and self.agent is not None and self.agent_tools is not None:
             start = perf_counter()
             result = agent_answer(self.agent.client, question, self.agent_tools, reasoning_effort=self.agent.effort)
             timings["agent"] = perf_counter() - start
-            agent_usages = [_usage(c) for c in result.completions]
-            if result.failed_usage is not None:
-                agent_usages.append(result.failed_usage)
+            agent_usages, agent_hits = _billable(
+                result.completions, result.failed_seconds is not None, result.failed_usage
+            )
             checked, route = result.checked, "agent"
             refs = {ref: self.articles[i] for ref, i in result.article_ids_by_ref.items()}
-            stages["agent"] = _spend(agent_usages, self.agent.prices) | {"status": _status(checked)}
+            stages["agent"] = _spend(agent_usages, agent_hits, self.agent.prices) | {"status": _status(checked)}
         timings["total"] = perf_counter() - started
 
         costs = [s["cost_usd"] for s in stages.values()]
@@ -148,7 +166,8 @@ class Pipeline:
             "status": _status(checked),
             "reason": checked.reason,
             "route": route,
-            "answer": checked.answer,
+            # 没作答时模型写的正文没经过核对，不给用户看；拒答只给缺哪些法条。
+            "answer": checked.answer if checked.answered else "",
             "missing_facts": list(checked.missing_facts),
             "missing_law": list(checked.missing_law),
             # 只把核对通过的摘录给用户看；同一条法条的多段摘录分开列出。
@@ -183,20 +202,18 @@ class Pipeline:
 
 
 class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    # 先去掉首尾空白再校验长度，空白不占 500 字的额度。
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_CHARS)]
 
 
 def create_app(pipeline: Pipeline, summary_path: Path) -> FastAPI:
     app = FastAPI(title="法条问答")
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
-    # 本地模型一次只处理一个问题：问答接口用 async 直接调用，请求按到达顺序逐个处理。
+    # 普通函数路由由 FastAPI 放到工作线程里跑，问答进行时网页和评测结果照常响应；问答本身在 Pipeline 里排队。
     @app.post("/api/ask")
-    async def ask(request: AskRequest) -> dict[str, Any]:
-        question = request.question.strip()
-        if not question:
-            raise HTTPException(status_code=422, detail="问题不能为空")
-        return pipeline.ask(question)
+    def ask(request: AskRequest) -> dict[str, Any]:
+        return pipeline.ask(request.question)
 
     @app.get("/api/results")
     def results() -> Any:
@@ -235,8 +252,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     for name in ("fixed_price", "agent_price"):
         values = getattr(args, name)
-        if values and not all(v >= 0 for v in values):
-            parser.error(f"--{name.replace('_', '-')} 必须是非负数")
+        if values and not all(math.isfinite(v) and v >= 0 for v in values):
+            parser.error(f"--{name.replace('_', '-')} 必须是有限的非负数")
     return args
 
 
