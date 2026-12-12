@@ -80,17 +80,29 @@ class HttpChatClient:
             payload["tools"] = tools
         with httpx.Client(timeout=self.timeout, transport=self.transport) as http:
             try:
-                response = http.post(self.url, headers=self.headers, json=payload)
+                body = self._post(http, payload)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 # 只重试确定没发出去的请求。请求一旦发出（读超时、断开、5xx、中转站报上游失败），
                 # 上游可能已经计费，一律不重发：这题记为调用失败且不缓存，重跑评测时再补。
-                response = http.post(self.url, headers=self.headers, json=payload)
-            response.raise_for_status()
+                body = self._post(http, payload)
             try:
-                data = response.json()
+                data = json.loads(body)
             except ValueError as exc:
                 raise BadResponse("接口返回的正文不是 JSON") from exc
             return _parse_completion(data, perf_counter() - start)
+
+    def _post(self, http: httpx.Client, payload: dict[str, object]) -> bytes:
+        # 读超时只管两次收到数据的间隔，上游一点一点往回吐时整次调用会一直拖着（评测里出现过单题 574 秒），
+        # 所以整次调用再卡一个总时长，超时按读超时处理。
+        deadline = perf_counter() + self.timeout
+        with http.stream("POST", self.url, headers=self.headers, json=payload) as response:
+            response.raise_for_status()
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body += chunk
+                if perf_counter() > deadline:
+                    raise httpx.ReadTimeout("整次调用超过时限", request=response.request)
+            return bytes(body)
 
 
 class BadResponse(ValueError):

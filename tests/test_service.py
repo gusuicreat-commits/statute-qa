@@ -222,7 +222,7 @@ def test_api_validates_question_and_serves_pages(corpus: list[Article], tmp_path
     reply = _reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}])
     fixed = FakeChatClient({"工资怎么付？": reply})
     summary = tmp_path / "summary.json"
-    client = TestClient(create_app(_pipeline(corpus, tmp_path, fixed), summary))
+    client = TestClient(base_url="http://127.0.0.1:8000", app=create_app(_pipeline(corpus, tmp_path, fixed), summary))
 
     assert client.post("/api/ask", json={"question": "  工资怎么付？\n"}).json()["status"] == "answered"
     assert fixed.calls == ["工资怎么付？"]
@@ -268,7 +268,7 @@ def test_pages_respond_while_a_question_is_running(corpus: list[Article], tmp_pa
     fixed = BlockingClient({"工资？": reply})
     summary = tmp_path / "summary.json"
     summary.write_text('{"sections": []}', encoding="utf-8")
-    client = TestClient(create_app(_pipeline(corpus, tmp_path, fixed), summary))
+    client = TestClient(base_url="http://127.0.0.1:8000", app=create_app(_pipeline(corpus, tmp_path, fixed), summary))
     answers: list[int] = []
     worker = threading.Thread(
         target=lambda: answers.append(client.post("/api/ask", json={"question": "工资？"}).status_code)
@@ -284,10 +284,21 @@ def test_pages_respond_while_a_question_is_running(corpus: list[Article], tmp_pa
     assert answers == [200]
 
 
+def test_only_local_host_names_are_accepted(corpus: list[Article], tmp_path: Path) -> None:
+    app = create_app(_pipeline(corpus, tmp_path, FakeChatClient({})), tmp_path / "summary.json")
+    assert TestClient(app, base_url="http://localhost:8000").get("/").status_code == 200
+    # 外部网站把自己的域名解析到本机来调接口时，Host 是它自己的域名。
+    evil = TestClient(app, base_url="http://evil.example:8000")
+    assert evil.post("/api/ask", json={"question": "工资？"}).status_code == 400
+
+
 def test_too_many_pending_questions_get_503(corpus: list[Article], tmp_path: Path) -> None:
     reply = _reply("工资要按月支付[1]。", [{"ref": 1, "quote": "工资应当按月支付。"}])
     fixed = BlockingClient({"工资？": reply})
-    client = TestClient(create_app(_pipeline(corpus, tmp_path, fixed), tmp_path / "summary.json", max_pending=1))
+    client = TestClient(
+        base_url="http://127.0.0.1:8000",
+        app=create_app(_pipeline(corpus, tmp_path, fixed), tmp_path / "summary.json", max_pending=1),
+    )
     answers: list[int] = []
     worker = threading.Thread(
         target=lambda: answers.append(client.post("/api/ask", json={"question": "工资？"}).status_code)

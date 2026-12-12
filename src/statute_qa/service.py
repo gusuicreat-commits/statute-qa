@@ -17,6 +17,7 @@ from typing import Annotated, Any
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
@@ -220,6 +221,8 @@ class AskRequest(BaseModel):
 
 def create_app(pipeline: Pipeline, summary_path: Path, max_pending: int = MAX_PENDING) -> FastAPI:
     app = FastAPI(title="法条问答")
+    # 只认本机地址：外部网页把自己的域名解析到 127.0.0.1 再来调接口时，Host 对不上，直接拒绝。
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
     # 检索和重排模型在同一张显卡上，一次只处理一个问题。排队在事件循环里等，轮到了才占一个工作线程，
     # 所以问答再多，首页和评测结果也照常响应。

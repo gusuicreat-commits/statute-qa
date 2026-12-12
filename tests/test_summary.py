@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -86,11 +87,12 @@ def test_main_keeps_old_summary_when_write_fails(tmp_path: Path, monkeypatch: py
     old = out.read_text(encoding="utf-8")
     assert json.loads(old)["sections"][0]["rows"][0]["label"] == "甲"
 
-    def broken(self: Path, *args: Any, **kwargs: Any) -> int:
+    def broken(src: Any, dst: Any) -> None:
         raise OSError("磁盘满")
 
-    monkeypatch.setattr(Path, "write_text", broken)
+    monkeypatch.setattr(os, "replace", broken)
     with pytest.raises(OSError):
         main(args)
     monkeypatch.undo()
     assert out.read_text(encoding="utf-8") == old
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["manifest.json", "r.json", "summary.json"]

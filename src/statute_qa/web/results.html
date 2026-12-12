@@ -52,7 +52,7 @@ function table(section) {
   const head = el("tr", {}, el("th", {}, "做法"), ...columns.map(([name]) => el("th", {}, name)));
   const body = section.rows.map((row) => {
     const label = el("td", {}, row.label);
-    if (row.used) label.append(el("br"), el("span", { class: "badge answered" }, "提问页在用"));
+    if (row.used) label.append(el("br"), el("span", { class: "badge answered" }, "默认配置"));
     return el("tr", { class: row.used ? "used" : "" }, label, ...columns.map(([, value]) => el("td", { class: "num" }, value(row))));
   });
   return el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
